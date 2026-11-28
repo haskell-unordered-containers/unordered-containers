@@ -11,6 +11,7 @@ import Control.Exception     (evaluate)
 import Control.Monad         (replicateM)
 import Data.Bits             (shiftL)
 import Data.Char             (digitToInt)
+import Data.Coerce           (coerce)
 import Data.Functor.Identity (Identity (..))
 import Data.Hashable         (Hashable (..))
 import Data.List             (delete, sort)
@@ -21,20 +22,22 @@ import Numeric.Natural       (Natural)
 import System.Mem            (performGC)
 import System.Mem.Weak       (deRefWeak, mkWeakPtr)
 import System.Random         (randomIO)
-import Test.HUnit            (Assertion, assert, (@?=))
+import Test.HUnit            (Assertion, assert, assertFailure, (@?=))
 import Test.QuickCheck
 import Test.Tasty            (TestTree, testGroup)
 import Test.Tasty.HUnit      (testCase)
 import Test.Tasty.QuickCheck (testProperty)
 import Util.Key              (Key, collisionAtHash, incKey)
 
-import qualified Data.HashMap.Lazy   as HML
-import qualified Data.HashMap.Strict as HMS
-import qualified Data.HashSet        as HS
-import qualified Test.Tasty          as Tasty
+import qualified Data.HashMap.Internal       as HMI
+import qualified Data.HashMap.Internal.Array as A
+import qualified Data.HashMap.Lazy           as HML
+import qualified Data.HashMap.Strict         as HMS
+import qualified Data.HashSet                as HS
+import qualified Test.Tasty                  as Tasty
 
 import qualified Data.Foldable  as Foldable
-import           NoThunks.Class (noThunksInValues)
+import           NoThunks.Class (OnlyCheckWhnf (..), noThunksInValues)
 
 issue32 :: Assertion
 issue32 = assert $ isJust $ HMS.lookup 7 m'
@@ -329,6 +332,29 @@ issue601 = do
     hashes = sort . map hash . HS.toList
 
 ------------------------------------------------------------------------
+-- GHC #27507
+
+-- Strict 'HMS.insertWith' used to store the updated leaf of a collision as a
+-- thunk: https://gitlab.haskell.org/ghc/ghc/-/issues/27507
+insertWithCollisionLeaf :: Assertion
+insertWithCollisionLeaf = do
+  v <- randomIO
+  m <- evaluate $ insertWithPlus kA v (HMS.fromList [(kA, 0), (kB, 0)])
+  case m of
+    HMI.Collision _ ary -> do
+      let leaves = coerce (A.toList ary) :: [OnlyCheckWhnf (HMI.Leaf Key Int)]
+      mThunkInfo <- noThunksInValues mempty leaves
+      assert $ isNothing mThunkInfo
+    _ -> assertFailure "Expected a Collision"
+  where
+    (kA, kB, _, _) = collisionAtHash 0
+
+-- NOINLINE prevents specialization to 'Key', which hides the thunk.
+insertWithPlus :: Hashable k => k -> Int -> HMS.HashMap k Int -> HMS.HashMap k Int
+insertWithPlus = HMS.insertWith (+)
+{-# NOINLINE insertWithPlus #-}
+
+------------------------------------------------------------------------
 -- * Test list
 
 tests :: TestTree
@@ -355,4 +381,5 @@ tests = testGroup "Regression tests"
     , issue491
     , issue599
     , testCase "issue601" issue601
+    , testCase "Strict.insertWith: collision leaves are not thunks" insertWithCollisionLeaf
     ]
