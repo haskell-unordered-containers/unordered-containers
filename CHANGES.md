@@ -1,3 +1,43 @@
+## [0.2.21.1] - November 2026
+
+* Bug fixes:
+  * [Fix `fromList` and `fromListWith[Key]` leaking elements between calls](https://github.com/haskell-unordered-containers/unordered-containers/pull/602).
+    A function like `f xs = HashSet.fromList ([a, b] ++ xs)` could return a set that also
+    contained elements passed to other calls of `f`. With `fromListWith[Key]`, values passed
+    to other calls could also end up combined into the result.
+
+    Affected functions:
+    * `Data.HashSet.fromList`
+    * `Data.HashMap.Lazy.fromList`, `fromListWith` and `fromListWithKey`
+    * `Data.HashMap.Strict.fromList`, `fromListWith` and `fromListWithKey`
+
+    These functions inserted the list elements into the map under construction in-place, in
+    a pure fold. GHC could therefore build the map for the statically known prefix `[a, b]`
+    once and share it between all calls of `f`. Each call then inserted its `xs` into that
+    shared map. Depending on the hashes of the elements, some of these insertions modified
+    the shared map, so the inserted elements also showed up in the results of other calls.
+
+    Now each of these functions builds its map entirely in `ST`, so the in-place inserts of
+    one call can only affect that call's own map.
+    See [#601](https://github.com/haskell-unordered-containers/unordered-containers/issues/601) for details.
+  * [`Data.HashMap.Strict.alterF`: Don't store thunks via the "alterFinsertWith" rule](https://github.com/haskell-unordered-containers/unordered-containers/pull/600)
+  * [`Data.HashMap.Strict.insertWith`: Don't store thunks in hash collision nodes](https://github.com/haskell-unordered-containers/unordered-containers/pull/600)
+
+* Performance improvements:
+  * [`fromListWith[Key]`: Specialize to the combining function](https://github.com/haskell-unordered-containers/unordered-containers/pull/602)
+  * [`Data.HashMap.Strict.insertWith`: Return the original map if the combined value is pointer-equal to the old value](https://github.com/haskell-unordered-containers/unordered-containers/pull/600)
+  * [`insertWith`: Save a closure allocation per call](https://github.com/haskell-unordered-containers/unordered-containers/pull/600)
+
+* Documentation changes:
+  * [Document that `HashMap`s have a canonical form](https://github.com/haskell-unordered-containers/unordered-containers/pull/593)
+  * [Document that `Foldable.elem` takes O(n) time for `HashSet`](https://github.com/haskell-unordered-containers/unordered-containers/pull/592)
+
+* Other changes:
+  * [Use `Array` and `MArray` unqualified](https://github.com/haskell-unordered-containers/unordered-containers/pull/576)
+  * [Remove redundant length check in `sameArray1`](https://github.com/haskell-unordered-containers/unordered-containers/pull/591)
+
+[0.2.21.1]: https://github.com/haskell-unordered-containers/unordered-containers/compare/v0.2.21...v0.2.21.1
+
 ## [0.2.21] - December 2025
 
 * API enhancements:
