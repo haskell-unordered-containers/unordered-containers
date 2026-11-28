@@ -196,7 +196,6 @@ insertWith :: Hashable k => (v -> v -> v) -> k -> v -> HashMap k v
 insertWith f0 k0 v0 m0 = go f0 h0 k0 v0 0 m0
   where
     h0 = hash k0
-    -- f is an argument so that go needs no closure.
     go _ !h !k x !_ Empty = leaf h k x
     go f h k x s t@(Leaf hy l@(L ky y))
         | hy == h = if ky == k
@@ -772,9 +771,12 @@ updateWith f k0 ary0 = go k0 ary0 0 (A.length ary0)
 -- the old one.
 insertWithArr :: Eq k => (v -> v -> v) -> k -> v -> Array (Leaf k v)
               -> Array (Leaf k v)
-insertWithArr f k0 v0 ary0 = go k0 v0 ary0 0 (A.length ary0)
+insertWithArr f !k v !ary = go 0 (A.length ary)
   where
-    go !k v !ary !i !n
+    -- k is free in go rather than an argument: otherwise GHC stores the
+    -- updated leaf as a thunk. See
+    -- https://gitlab.haskell.org/ghc/ghc/-/issues/27507.
+    go !i !n
         -- Not found, append to the end.
         | i >= n = A.snoc ary $! L k $! v
         | otherwise = case A.index# ary i of
@@ -782,7 +784,7 @@ insertWithArr f k0 v0 ary0 = go k0 v0 ary0 0 (A.length ary0)
                 | k == kx   -> case f v y of
                     !v' | ptrEq y v' -> ary
                         | otherwise -> A.update ary i (L k v')
-                | otherwise -> go k v ary (i+1) n
+                | otherwise -> go (i+1) n
 {-# INLINABLE insertWithArr #-}
 
 -- | Append the given key and value to the array. If the key is
