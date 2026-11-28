@@ -1095,7 +1095,6 @@ insertModifying :: Hashable k => v -> (v -> (# v #)) -> k -> HashMap k v
 insertModifying x0 f0 k0 m0 = go x0 f0 h0 k0 0 m0
   where
     !h0 = hash k0
-    -- x and f are arguments so that go needs no closure.
     go x _ !h !k !_ Empty = Leaf h (L k x)
     go x f h k s t@(Leaf hy l@(L ky y))
         | hy == h = if ky == k
