@@ -82,21 +82,23 @@ module Data.HashMap.Internal.Array
     , shrink
     ) where
 
-import Control.Applicative (Applicative (..))
-import Control.DeepSeq     (NFData (..), NFData1 (..))
-import Control.Monad       ((>=>))
-import Control.Monad.ST    (runST, stToIO)
-import GHC.Exts            (Int (..), SmallArray#, SmallMutableArray#,
-                            cloneSmallMutableArray#, copySmallArray#,
-                            copySmallMutableArray#, getSizeofSmallMutableArray#,
-                            indexSmallArray#, newSmallArray#, readSmallArray#,
-                            reallyUnsafePtrEquality#, sizeofSmallArray#,
-                            tagToEnum#, thawSmallArray#, unsafeCoerce#,
-                            unsafeFreezeSmallArray#, unsafeThawSmallArray#,
-                            writeSmallArray#)
-import GHC.ST              (ST (..))
-import Prelude             hiding (Applicative (..), Foldable (..), all, filter,
-                            map, read, traverse)
+import Control.Applicative     (Applicative (..))
+import Control.DeepSeq         (NFData (..), NFData1 (..))
+import Control.Monad           ((>=>))
+import Control.Monad.ST        (runST, stToIO)
+import Control.Monad.ST.Unsafe (unsafeIOToST)
+import GHC.Exts                (Int (..), SmallArray#, SmallMutableArray#,
+                                cloneSmallMutableArray#, copySmallArray#,
+                                copySmallMutableArray#,
+                                getSizeofSmallMutableArray#, indexSmallArray#,
+                                newSmallArray#, readSmallArray#,
+                                reallyUnsafePtrEquality#, sizeofSmallArray#,
+                                tagToEnum#, thawSmallArray#, unsafeCoerce#,
+                                unsafeFreezeSmallArray#, unsafeThawSmallArray#,
+                                writeSmallArray#)
+import GHC.ST                  (ST (..))
+import Prelude                 hiding (Applicative (..), Foldable (..), all,
+                                filter, map, read, traverse)
 
 import qualified GHC.Exts                   as Exts
 import qualified Language.Haskell.TH.Syntax as TH
@@ -631,17 +633,7 @@ traverseST f = \ ary0 ->
 {-# INLINE traverseST #-}
 
 traverseIO :: (a -> IO b) -> Array a -> IO (Array b)
-traverseIO f = \ ary0 ->
-  let
-    !len = length ary0
-    go k !mary
-      | k == len = return mary
-      | otherwise = do
-          x <- stToIO $ indexM ary0 k
-          y <- f x
-          stToIO $ write mary k y
-          go (k + 1) mary
-  in stToIO (new_ len) >>= (go 0 >=> stToIO . unsafeFreeze)
+traverseIO f = \ary -> stToIO (traverseST (\x -> unsafeIOToST (f x)) ary)
 {-# INLINE traverseIO #-}
 
 
