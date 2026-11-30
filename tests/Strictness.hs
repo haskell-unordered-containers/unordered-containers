@@ -6,11 +6,13 @@ import Control.Arrow                (second)
 import Control.Exception            (SomeException, try)
 import Control.Monad                (guard)
 import Control.Monad.ST             (runST, stToIO)
+import Control.Monad.ST.Unsafe      (unsafeIOToST)
 import Data.Either                  (isLeft)
 import Data.Foldable                (Foldable (..))
 import Data.Hashable                (Hashable)
 import Data.HashMap.Strict          (HashMap)
-import Data.IORef                   (modifyIORef', newIORef, readIORef)
+import Data.IORef                   (modifyIORef, modifyIORef', newIORef,
+                                     readIORef)
 import Data.Maybe                   (fromMaybe, isJust)
 import Data.STRef                   (modifySTRef', newSTRef, readSTRef)
 import Test.ChasingBottoms.IsBottom
@@ -25,7 +27,8 @@ import Util.Key                     (Key)
 
 import Prelude hiding (Foldable (..))
 
-import qualified Data.HashMap.Strict as HM
+import qualified Data.HashMap.Internal.Strict as HMI
+import qualified Data.HashMap.Strict          as HM
 
 instance (Hashable k, Arbitrary k, Arbitrary v) => Arbitrary (HashMap k v) where
   arbitrary = HM.fromList <$> arbitrary
@@ -206,6 +209,38 @@ pTraverseWithKeyIOStopsAtBottom m = ioProperty $ do
     n <- readIORef ref
     pure (n === min 1 (HM.size m))
 
+-- The targets of the "traverseWithKey/ST" and "traverseWithKey/IO" rules are
+-- tested by name, so that the tests don't depend on the rules firing.
+type TraverseIO =
+    (Key -> Int -> IO Int) -> HashMap Key Int -> IO (HashMap Key Int)
+
+thenForceST :: TraverseIO
+thenForceST f =
+    stToIO . HMI.traverseWithKeyThenForceST (\k v -> unsafeIOToST (f k v))
+
+pRuleTargetIsTraverseWithKey
+  :: TraverseIO -> Fun (Key, Int) Int -> HashMap Key Int -> Property
+pRuleTargetIsTraverseWithKey trav f m = ioProperty $ do
+    ref <- newIORef []
+    m' <- trav (\k v -> g k v <$ modifyIORef ref ((k, v) :)) m
+    kvs <- readIORef ref
+    pure $ (reverse kvs, m') === HM.traverseWithKey (\k v -> ([(k, v)], g k v)) m
+  where
+    g = applyFun2 f
+
+pRuleTargetValueStrict :: TraverseIO -> Key -> HashMap Key Int -> Property
+pRuleTargetValueStrict trav k m =
+    ioProperty $ isBottom <$> trav f (HM.insert k 0 m)
+  where
+    f k' v = pure (if k' == k then bottom else v)
+
+pRuleTargetRunsAllActions :: TraverseIO -> HashMap Key Int -> Property
+pRuleTargetRunsAllActions trav m = ioProperty $ do
+    ref <- newIORef (0 :: Int)
+    _ <- trav (\_ _ -> bottom <$ modifyIORef' ref (+ 1)) m
+    n <- readIORef ref
+    pure (n === HM.size m)
+
 try' :: IO (HashMap Key Int) -> IO (Either SomeException (HashMap Key Int))
 try' = try
 
@@ -240,6 +275,19 @@ tests = testGroup "Strictness"
       , testProperty "traverseWithKey in IO is value-strict" pTraverseWithKeyInIOValueStrict
       , testProperty "traverseWithKey in ST runs all actions" pTraverseWithKeyInSTRunsAllActions
       , testProperty "traverseWithKey in IO runs all actions" pTraverseWithKeyInIORunsAllActions
+      , testGroup "traverseWithKeyThenForceST"
+        [ testProperty "traverseWithKey" $ pRuleTargetIsTraverseWithKey thenForceST
+        , testProperty "value-strict" $ pRuleTargetValueStrict thenForceST
+        , testProperty "runs all actions" $ pRuleTargetRunsAllActions thenForceST
+        ]
+      , testGroup "traverseWithKeyThenForceIO"
+        [ testProperty "traverseWithKey" $
+          pRuleTargetIsTraverseWithKey HMI.traverseWithKeyThenForceIO
+        , testProperty "value-strict" $
+          pRuleTargetValueStrict HMI.traverseWithKeyThenForceIO
+        , testProperty "runs all actions" $
+          pRuleTargetRunsAllActions HMI.traverseWithKeyThenForceIO
+        ]
       , testProperty "traverseWithKeyST is value-strict" pTraverseWithKeySTValueStrict
       , testProperty "traverseWithKeyIO is value-strict" pTraverseWithKeyIOValueStrict
       , testProperty "traverseWithKeyST stops at a bottom result" pTraverseWithKeySTStopsAtBottom

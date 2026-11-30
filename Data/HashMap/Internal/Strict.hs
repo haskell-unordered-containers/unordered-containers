@@ -89,6 +89,8 @@ module Data.HashMap.Internal.Strict
     , traverseWithKey
     , traverseWithKeyST
     , traverseWithKeyIO
+    , traverseWithKeyThenForceST
+    , traverseWithKeyThenForceIO
     , HM.mapKeys
 
       -- * Difference and intersection
@@ -633,19 +635,34 @@ traverseWithKey f = go
 
 -- See Note [traverseWithKey in ST and IO]
 {-# RULES
-"traverseWithKey/ST" forall f.
-    traverseWithKey f = \m -> forceValues <$> HM.traverseWithKeyST f m
-"traverseWithKey/IO" forall f.
-    traverseWithKey f = \m -> forceValues <$> HM.traverseWithKeyIO f m
+"traverseWithKey/ST" forall f. traverseWithKey f = traverseWithKeyThenForceST f
+"traverseWithKey/IO" forall f. traverseWithKey f = traverseWithKeyThenForceIO f
  #-}
 
 {- Note [traverseWithKey in ST and IO]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 traverseWithKey must run all actions even if a result is bottom (#201). So
 the rules can't use a traversal that forces each result as it is produced,
-like traverseWithKeyST. They traverse lazily and force the values in the map
-that the action returns: forceValues is not part of the action.
+like traverseWithKeyST. Their targets traverse lazily and force the values in
+the map that the action returns: forceValues is not part of the action.
+
+The targets are functions of their own so that the tests can call them
+whether or not the rules fire.
 -}
+
+-- | 'traverseWithKey' in 'ST': a lazy traversal, then a pass that forces the
+-- values.
+traverseWithKeyThenForceST
+  :: (k -> v1 -> ST s v2) -> HashMap k v1 -> ST s (HashMap k v2)
+traverseWithKeyThenForceST f = \m -> forceValues <$> HM.traverseWithKeyST f m
+{-# INLINE traverseWithKeyThenForceST #-}
+
+-- | 'traverseWithKey' in 'IO': a lazy traversal, then a pass that forces the
+-- values.
+traverseWithKeyThenForceIO
+  :: (k -> v1 -> IO v2) -> HashMap k v1 -> IO (HashMap k v2)
+traverseWithKeyThenForceIO f = \m -> forceValues <$> HM.traverseWithKeyIO f m
+{-# INLINE traverseWithKeyThenForceIO #-}
 
 -- | Evaluate all values to WHNF.
 forceValues :: HashMap k v -> HashMap k v
