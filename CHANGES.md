@@ -1,3 +1,11 @@
+## Unreleased
+
+* API enhancements:
+  * [Add `traverseWithKeyST` and `traverseWithKeyIO`](https://github.com/haskell-unordered-containers/unordered-containers/pull/609)
+
+* Performance improvements:
+  * [`Data.HashMap.Strict.traverseWithKey`: Add rewrite rules for `ST` and `IO`](https://github.com/haskell-unordered-containers/unordered-containers/pull/609)
+
 ## [0.2.21.1] - November 2026
 
 * Bug fixes:
