@@ -276,6 +276,9 @@ index# ary _i@(I# i#) =
         indexSmallArray# (unArray ary) i#
 {-# INLINE index# #-}
 
+-- | The read is pure: it is not ordered relative to writes in the state
+-- thread. Don't use it on an array that is written to in place, see
+-- 'unsafeModifyM'.
 indexM :: Array a -> Int -> ST s a
 indexM ary _i@(I# i#) =
     CHECK_BOUNDS("indexM", length ary, _i)
@@ -288,6 +291,8 @@ unsafeFreeze mary
                    (# s', ary #) -> (# s', Array ary #)
 {-# INLINE unsafeFreeze #-}
 
+-- | The array must not be read with 'index#' or 'indexM' while it is written
+-- to: those reads are not ordered relative to the writes.
 unsafeThaw :: Array a -> ST s (MArray s a)
 unsafeThaw ary
     = ST $ \s -> case unsafeThawSmallArray# (unArray ary) s of
