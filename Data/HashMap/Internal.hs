@@ -1864,12 +1864,10 @@ traverseWithKey f = go
 
 -- | \(O(n)\) A version of 'traverseWithKey' specialized to 'ST'.
 --
--- It is a loop that writes each result directly into the new map.
--- 'traverseWithKey' in 'ST' usually compiles to the same loop, through a
--- rewrite rule, except for keys with colliding hashes.
---
 -- @since FIXME
 traverseWithKeyST :: (k -> v1 -> ST s v2) -> HashMap k v1 -> ST s (HashMap k v2)
+-- The "traverse/ST" and "traverse/IO" rules give traverseWithKey the same
+-- loop, except in Collision arrays: A.traverse' has no such rules (#201).
 traverseWithKeyST f = go
   where
     go Empty                 = pure Empty
@@ -1881,10 +1879,6 @@ traverseWithKeyST f = go
 {-# INLINE traverseWithKeyST #-}
 
 -- | \(O(n)\) A version of 'traverseWithKey' specialized to 'IO'.
---
--- It is a loop that writes each result directly into the new map.
--- 'traverseWithKey' in 'IO' usually compiles to the same loop, through a
--- rewrite rule, except for keys with colliding hashes.
 --
 -- @since FIXME
 traverseWithKeyIO :: (k -> v1 -> IO v2) -> HashMap k v1 -> IO (HashMap k v2)
