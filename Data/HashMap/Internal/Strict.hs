@@ -752,13 +752,14 @@ fromListWithKey f = \ xs -> runST $ foldlST' (\ m (k, v) -> unsafeInsertWithKey 
 -- Array operations
 
 updateWith :: Eq k => (v -> v) -> k -> Array (Leaf k v) -> Array (Leaf k v)
-updateWith f k0 ary0 = go k0 ary0 0 (A.length ary0)
+updateWith f !k !ary = go 0 (A.length ary)
   where
-    go !k !ary !i !n
+    -- See Note [Collision loops and the key] in Data.HashMap.Internal
+    go !i !n
         | i >= n    = ary
         | otherwise = case A.index# ary i of
             (# L kx y #) | k == kx   -> let !v' = f y in A.update ary i (L k v')
-                         | otherwise -> go k ary (i+1) n
+                         | otherwise -> go (i+1) n
 {-# INLINABLE updateWith #-}
 
 -- | Append the given key and value to the array. If the key is
@@ -773,9 +774,7 @@ insertWithArr :: Eq k => (v -> v -> v) -> k -> v -> Array (Leaf k v)
               -> Array (Leaf k v)
 insertWithArr f !k v !ary = go 0 (A.length ary)
   where
-    -- k is free in go rather than an argument: otherwise GHC stores the
-    -- updated leaf as a thunk. See
-    -- https://gitlab.haskell.org/ghc/ghc/-/issues/27507.
+    -- See Note [Collision loops and the key] in Data.HashMap.Internal
     go !i !n
         -- Not found, append to the end.
         | i >= n = A.snoc ary $! L k $! v
@@ -794,14 +793,15 @@ insertWithArr f !k v !ary = go 0 (A.length ary)
 -- array.
 updateOrSnocWithKey :: Eq k => (k -> v -> v -> v) -> k -> v -> Array (Leaf k v)
                  -> Array (Leaf k v)
-updateOrSnocWithKey f k0 v0 ary0 = go k0 v0 ary0 0 (A.length ary0)
+updateOrSnocWithKey f !k v !ary = go 0 (A.length ary)
   where
-    go !k v !ary !i !n
+    -- See Note [Collision loops and the key] in Data.HashMap.Internal
+    go !i !n
         -- Not found, append to the end.
         | i >= n = A.snoc ary $! L k $! v
         | otherwise = case A.index# ary i of
             (# L kx y #) | k == kx   -> let !v' = f k v y in A.update ary i (L k v')
-                         | otherwise -> go k v ary (i+1) n
+                         | otherwise -> go (i+1) n
 {-# INLINABLE updateOrSnocWithKey #-}
 
 ------------------------------------------------------------------------
