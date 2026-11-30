@@ -75,27 +75,30 @@ module Data.HashMap.Internal.Array
     , mapMaybe
     , traverse
     , traverse'
+    , traverseST
     , toList
     , fromList
     , fromList'
     , shrink
     ) where
 
-import Control.Applicative (Applicative (..))
-import Control.DeepSeq     (NFData (..), NFData1 (..))
-import Control.Monad       ((>=>))
-import Control.Monad.ST    (runST, stToIO)
-import GHC.Exts            (Int (..), SmallArray#, SmallMutableArray#,
-                            cloneSmallMutableArray#, copySmallArray#,
-                            copySmallMutableArray#, getSizeofSmallMutableArray#,
-                            indexSmallArray#, newSmallArray#, readSmallArray#,
-                            reallyUnsafePtrEquality#, sizeofSmallArray#,
-                            tagToEnum#, thawSmallArray#, unsafeCoerce#,
-                            unsafeFreezeSmallArray#, unsafeThawSmallArray#,
-                            writeSmallArray#)
-import GHC.ST              (ST (..))
-import Prelude             hiding (Applicative (..), Foldable (..), all, filter,
-                            map, read, traverse)
+import Control.Applicative     (Applicative (..))
+import Control.DeepSeq         (NFData (..), NFData1 (..))
+import Control.Monad           ((>=>))
+import Control.Monad.ST        (runST, stToIO)
+import Control.Monad.ST.Unsafe (unsafeIOToST)
+import GHC.Exts                (Int (..), SmallArray#, SmallMutableArray#,
+                                cloneSmallMutableArray#, copySmallArray#,
+                                copySmallMutableArray#,
+                                getSizeofSmallMutableArray#, indexSmallArray#,
+                                newSmallArray#, readSmallArray#,
+                                reallyUnsafePtrEquality#, sizeofSmallArray#,
+                                tagToEnum#, thawSmallArray#, unsafeCoerce#,
+                                unsafeFreezeSmallArray#, unsafeThawSmallArray#,
+                                writeSmallArray#)
+import GHC.ST                  (ST (..))
+import Prelude                 hiding (Applicative (..), Foldable (..), all,
+                                filter, map, read, traverse)
 
 import qualified GHC.Exts                   as Exts
 import qualified Language.Haskell.TH.Syntax as TH
@@ -210,7 +213,7 @@ liftRnfArray rnf0 ary0 = go ary0 n0 0
 -- value.
 new :: Int -> a -> ST s (MArray s a)
 new _n@(I# n#) b =
-    CHECK_GT("new",_n,(0 :: Int))
+    CHECK_GE("new",_n,(0 :: Int))
     ST $ \s ->
         case newSmallArray# n# b s of
             (# s', ary #) -> (# s', MArray ary #)
@@ -630,17 +633,7 @@ traverseST f = \ ary0 ->
 {-# INLINE traverseST #-}
 
 traverseIO :: (a -> IO b) -> Array a -> IO (Array b)
-traverseIO f = \ ary0 ->
-  let
-    !len = length ary0
-    go k !mary
-      | k == len = return mary
-      | otherwise = do
-          x <- stToIO $ indexM ary0 k
-          y <- f x
-          stToIO $ write mary k y
-          go (k + 1) mary
-  in stToIO (new_ len) >>= (go 0 >=> stToIO . unsafeFreeze)
+traverseIO f = \ary -> stToIO (traverseST (\x -> unsafeIOToST (f x)) ary)
 {-# INLINE traverseIO #-}
 
 
