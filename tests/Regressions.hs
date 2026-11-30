@@ -15,7 +15,7 @@ import Data.Coerce           (coerce)
 import Data.Functor.Identity (Identity (..))
 import Data.Hashable         (Hashable (..))
 import Data.List             (delete, sort)
-import Data.Maybe            (isJust, isNothing)
+import Data.Maybe            (fromJust, isJust, isNothing)
 import GHC.Exts              (touch#)
 import GHC.IO                (IO (..))
 import Numeric.Natural       (Natural)
@@ -334,25 +334,132 @@ issue601 = do
 ------------------------------------------------------------------------
 -- GHC #27507
 
--- Strict 'HMS.insertWith' used to store the updated leaf of a collision as a
--- thunk: https://gitlab.haskell.org/ghc/ghc/-/issues/27507
-insertWithCollisionLeaf :: Assertion
-insertWithCollisionLeaf = do
-  v <- randomIO
-  m <- evaluate $ insertWithPlus kA v (HMS.fromList [(kA, 0), (kB, 0)])
-  case m of
-    HMI.Collision _ ary -> do
-      let leaves = coerce (A.toList ary) :: [OnlyCheckWhnf (HMI.Leaf Key Int)]
-      mThunkInfo <- noThunksInValues mempty leaves
-      assert $ isNothing mThunkInfo
-    _ -> assertFailure "Expected a Collision"
+-- See Note [Collision loops and the key] in Data.HashMap.Internal.
+collisionLeaves :: TestTree
+collisionLeaves = testGroup "Collision leaves are not thunks"
+    [ testGroup "Strict"
+        [ t "insert, key present" $ \v -> sInsert kA v ab
+        , t "insert, key absent" $ \v -> sInsert kC v ab
+        , t "insertWith, key present" $ \v -> sInsertWith kA v ab
+        , t "insertWith, key absent" $ \v -> sInsertWith kC v ab
+        , t "adjust" $ \v -> sAdjust v kA ab
+        , t "update" $ \v -> sUpdate v kA ab
+        , t "alter, key present" $ \v -> sAlter v kA ab
+        , t "alter, key absent" $ \v -> sAlter v kC ab
+        , t "alterF, key present" $ \v -> fromJust (sAlterF v kA ab)
+        , t "alterF, key absent" $ \v -> fromJust (sAlterF v kC ab)
+        , t "unionWith, leaf and collision" $ \v -> sUnionWith (HMS.singleton kA v) ab
+        , t "unionWith, collision and leaf" $ \v -> sUnionWith ab (HMS.singleton kA v)
+        , t "unionWith, two collisions" $ \v -> sUnionWith ab (HMS.fromList [(kA, v), (kC, v)])
+        , t "differenceWith" $ \v -> sDifferenceWith ab (HMS.singleton kA v)
+        , t "fromList, key present" $ \v -> sFromList [(kA, 0), (kB, 0), (kA, v)]
+        , t "fromList, key absent" $ \v -> sFromList [(kA, 0), (kB, 0), (kC, v)]
+        , t "fromListWith, key present" $ \v -> sFromListWith [(kA, 0), (kB, 0), (kA, v)]
+        , t "fromListWith, key absent" $ \v -> sFromListWith [(kA, 0), (kB, 0), (kC, v)]
+        ]
+    , testGroup "Lazy"
+        [ t "insert, key present" $ \v -> lInsert kA v ab
+        , t "insert, key absent" $ \v -> lInsert kC v ab
+        , t "insertWith, key present" $ \v -> lInsertWith kA v ab
+        , t "insertWith, key absent" $ \v -> lInsertWith kC v ab
+        , t "adjust" $ \v -> lAdjust v kA ab
+        , t "update" $ \v -> lUpdate v kA ab
+        , t "alter, key present" $ \v -> lAlter v kA ab
+        , t "alter, key absent" $ \v -> lAlter v kC ab
+        , t "alterF, key present" $ \v -> fromJust (lAlterF v kA ab)
+        , t "alterF, key absent" $ \v -> fromJust (lAlterF v kC ab)
+        , t "unionWith, leaf and collision" $ \v -> lUnionWith (HML.singleton kA v) ab
+        , t "unionWith, collision and leaf" $ \v -> lUnionWith ab (HML.singleton kA v)
+        , t "unionWith, two collisions" $ \v -> lUnionWith ab (HML.fromList [(kA, v), (kC, v)])
+        , t "differenceWith" $ \v -> lDifferenceWith ab (HML.singleton kA v)
+        , t "fromList, key present" $ \v -> lFromList [(kA, 0), (kB, 0), (kA, v)]
+        , t "fromList, key absent" $ \v -> lFromList [(kA, 0), (kB, 0), (kC, v)]
+        , t "fromListWith, key present" $ \v -> lFromListWith [(kA, 0), (kB, 0), (kA, v)]
+        , t "fromListWith, key absent" $ \v -> lFromListWith [(kA, 0), (kB, 0), (kC, v)]
+        ]
+    ]
   where
-    (kA, kB, _, _) = collisionAtHash 0
+    (kA, kB, kC, _) = collisionAtHash 0
+    ab = HMS.fromList [(kA, 0), (kB, 0)]
 
--- NOINLINE prevents specialization to 'Key', which hides the thunk.
-insertWithPlus :: Hashable k => k -> Int -> HMS.HashMap k Int -> HMS.HashMap k Int
-insertWithPlus = HMS.insertWith (+)
-{-# NOINLINE insertWithPlus #-}
+    t :: String -> (Int -> HMS.HashMap Key Int) -> TestTree
+    t name f = testCase name $ do
+      v <- randomIO
+      -- Only to WHNF: reading the leaves would evaluate a thunk.
+      m <- evaluate (f v)
+      case m of
+        HMI.Collision _ ary -> do
+          let leaves = coerce (A.toList ary) :: [OnlyCheckWhnf (HMI.Leaf Key Int)]
+          mThunkInfo <- noThunksInValues mempty leaves
+          assert $ isNothing mThunkInfo
+        _ -> assertFailure "Expected a Collision"
+
+-- The wrappers below are NOINLINE and overloaded in the key type, so that
+-- the operations are not specialized to 'Key', which can hide the thunk.
+
+sInsert, lInsert :: Hashable k => k -> Int -> HMS.HashMap k Int -> HMS.HashMap k Int
+sInsert = HMS.insert
+lInsert = HML.insert
+{-# NOINLINE sInsert #-}
+{-# NOINLINE lInsert #-}
+
+sInsertWith, lInsertWith :: Hashable k => k -> Int -> HMS.HashMap k Int -> HMS.HashMap k Int
+sInsertWith = HMS.insertWith (+)
+lInsertWith = HML.insertWith (+)
+{-# NOINLINE sInsertWith #-}
+{-# NOINLINE lInsertWith #-}
+
+sAdjust, lAdjust :: Hashable k => Int -> k -> HMS.HashMap k Int -> HMS.HashMap k Int
+sAdjust v = HMS.adjust (+ v)
+lAdjust v = HML.adjust (+ v)
+{-# NOINLINE sAdjust #-}
+{-# NOINLINE lAdjust #-}
+
+sUpdate, lUpdate :: Hashable k => Int -> k -> HMS.HashMap k Int -> HMS.HashMap k Int
+sUpdate v = HMS.update (Just . (+ v))
+lUpdate v = HML.update (Just . (+ v))
+{-# NOINLINE sUpdate #-}
+{-# NOINLINE lUpdate #-}
+
+sAlter, lAlter :: Hashable k => Int -> k -> HMS.HashMap k Int -> HMS.HashMap k Int
+sAlter v = HMS.alter (const (Just v))
+lAlter v = HML.alter (const (Just v))
+{-# NOINLINE sAlter #-}
+{-# NOINLINE lAlter #-}
+
+-- In 'Maybe', none of the alterF rewrite rules apply.
+sAlterF, lAlterF
+  :: Hashable k => Int -> k -> HMS.HashMap k Int -> Maybe (HMS.HashMap k Int)
+sAlterF v = HMS.alterF (const (Just (Just v)))
+lAlterF v = HML.alterF (const (Just (Just v)))
+{-# NOINLINE sAlterF #-}
+{-# NOINLINE lAlterF #-}
+
+sUnionWith, lUnionWith
+  :: Hashable k => HMS.HashMap k Int -> HMS.HashMap k Int -> HMS.HashMap k Int
+sUnionWith = HMS.unionWith (+)
+lUnionWith = HML.unionWith (+)
+{-# NOINLINE sUnionWith #-}
+{-# NOINLINE lUnionWith #-}
+
+sDifferenceWith, lDifferenceWith
+  :: Hashable k => HMS.HashMap k Int -> HMS.HashMap k Int -> HMS.HashMap k Int
+sDifferenceWith = HMS.differenceWith (\x y -> Just (x + y))
+lDifferenceWith = HML.differenceWith (\x y -> Just (x + y))
+{-# NOINLINE sDifferenceWith #-}
+{-# NOINLINE lDifferenceWith #-}
+
+sFromList, lFromList :: Hashable k => [(k, Int)] -> HMS.HashMap k Int
+sFromList = HMS.fromList
+lFromList = HML.fromList
+{-# NOINLINE sFromList #-}
+{-# NOINLINE lFromList #-}
+
+sFromListWith, lFromListWith :: Hashable k => [(k, Int)] -> HMS.HashMap k Int
+sFromListWith = HMS.fromListWith (+)
+lFromListWith = HML.fromListWith (+)
+{-# NOINLINE sFromListWith #-}
+{-# NOINLINE lFromListWith #-}
 
 ------------------------------------------------------------------------
 -- * Test list
@@ -381,5 +488,5 @@ tests = testGroup "Regression tests"
     , issue491
     , issue599
     , testCase "issue601" issue601
-    , testCase "Strict.insertWith: collision leaves are not thunks" insertWithCollisionLeaf
+    , collisionLeaves
     ]

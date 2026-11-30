@@ -1138,9 +1138,10 @@ insertModifying x0 f0 k0 m0 = go x0 f0 h0 k0 0 m0
 -- | Like insertModifying for arrays; used to implement insertModifying
 insertModifyingArr :: Eq k => v -> (v -> (# v #)) -> k -> Array (Leaf k v)
                  -> Array (Leaf k v)
-insertModifyingArr x f k0 ary0 = go k0 ary0 0 (A.length ary0)
+insertModifyingArr x f !k !ary = go 0 (A.length ary)
   where
-    go !k !ary !i !n
+    -- See Note [Collision loops and the key]
+    go !i !n
           -- Not found, append to the end.
         | i >= n = A.snoc ary $ L k x
         | otherwise = case A.index# ary i of
@@ -1150,7 +1151,7 @@ insertModifyingArr x f k0 ary0 = go k0 ary0 0 (A.length ary0)
                     (# y' #) -> if ptrEq y y'
                                 then ary
                                 else A.update ary i (L k y')
-              | otherwise -> go k ary (i+1) n
+              | otherwise -> go (i+1) n
 {-# INLINE insertModifyingArr #-}
 
 -- | In-place update version of 'insertWith'. See 'unsafeInsert' for when
@@ -2158,7 +2159,8 @@ updateCollision
   -> HashMap k v
   -- ^ The original Collision node which will be re-used if the array is unchanged.
   -> HashMap k v
-updateCollision f !h k !ary orig =
+-- See Note [Collision loops and the key] for the bang on k.
+updateCollision f !h !k !ary orig =
   lookupInArrayCont
     (\_ -> orig)
     (\v i -> case f v of
@@ -2817,17 +2819,41 @@ indexOf k0 ary0 = go k0 ary0 0 (A.length ary0)
                 | otherwise -> go k ary (i+1) n
 {-# INLINABLE indexOf #-}
 
+{-
+Note [Collision loops and the key]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The loops that update a collision array write a leaf (L k v) with the key
+they searched for. The key is a free variable of the loop, bound by a bang
+pattern outside of it:
+
+    updateWith# f !k !ary = go 0 (A.length ary)
+      where
+        go !i !n = ... A.update ary i (L k y') ...
+
+If the key were an argument of the loop, GHC would store the leaf as a
+thunk: the write ends up in a join point that receives the key as a
+parameter, and GHC doesn't track that such a parameter is evaluated, as the
+strict field of L requires. See
+https://gitlab.haskell.org/ghc/ghc/-/issues/27507. Forcing the leaf at the
+write with ($!) doesn't prevent this.
+
+The "Collision leaves are not thunks" tests in tests/Regressions.hs check
+the result.
+-}
+
 updateWith# :: Eq k => (v -> (# v #)) -> k -> Array (Leaf k v) -> Array (Leaf k v)
-updateWith# f k0 ary0 = go k0 ary0 0 (A.length ary0)
+updateWith# f !k !ary = go 0 (A.length ary)
   where
-    go !k !ary !i !n
+    -- See Note [Collision loops and the key]
+    go !i !n
         | i >= n    = ary
         | otherwise = case A.index# ary i of
             (# L kx y #) | k == kx -> case f y of
                              (# y' #)
                                | ptrEq y y' -> ary
                                | otherwise -> A.update ary i (L k y')
-                         | otherwise -> go k ary (i+1) n
+                         | otherwise -> go (i+1) n
 {-# INLINABLE updateWith# #-}
 
 updateOrSnocWith :: Eq k => (v -> v -> (# v #)) -> k -> v -> Array (Leaf k v)
@@ -2837,16 +2863,17 @@ updateOrSnocWith f = updateOrSnocWithKey (const f)
 
 updateOrSnocWithKey :: Eq k => (k -> v -> v -> (# v #)) -> k -> v -> Array (Leaf k v)
                  -> Array (Leaf k v)
-updateOrSnocWithKey f k0 v0 ary0 = go k0 v0 ary0 0 (A.length ary0)
+updateOrSnocWithKey f !k v !ary = go 0 (A.length ary)
   where
-    go !k v !ary !i !n
+    -- See Note [Collision loops and the key]
+    go !i !n
         -- Not found, append to the end.
         | i >= n = A.snoc ary $ L k v
         | otherwise
             = case A.index# ary i of
                 (# L kx y #) | k == kx -> case f k v y of
                                             (# v2 #) -> A.update ary i (L k v2)
-                             | otherwise -> go k v ary (i+1) n
+                             | otherwise -> go (i+1) n
 {-# INLINABLE updateOrSnocWithKey #-}
 
 updateOrConcatWithKey :: Eq k => (k -> v -> v -> (# v #)) -> Array (Leaf k v) -> Array (Leaf k v) -> Array (Leaf k v)
