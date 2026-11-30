@@ -263,16 +263,12 @@ unsafeInsertWithKey f k0 v0 m0 = go h0 k0 v0 0 m0
             ary' <- A.insertM ary i $! leaf h k x
             return $! HM.bitmapIndexedOrFull (b .|. m) ary'
         | otherwise = do
-            st <- A.indexM ary i
-            st' <- go h k x (nextShift s) st
-            A.unsafeUpdateM ary i st'
+            A.unsafeModifyM ary i (go h k x (nextShift s))
             return t
       where m = mask h s
             i = sparseIndex b m
     go h k x s t@(Full ary) = do
-        st <- A.indexM ary i
-        st' <- go h k x (nextShift s) st
-        A.unsafeUpdateM ary i st'
+        A.unsafeModifyM ary i (go h k x (nextShift s))
         return t
       where i = index h s
     go h k x s t@(Collision hy v)

@@ -46,7 +46,7 @@ module Data.HashMap.Internal.Array
     , index#
     , update
     , updateWith'
-    , unsafeUpdateM
+    , unsafeModifyM
     , insert
     , insertM
     , delete
@@ -366,16 +366,21 @@ updateWith' ary idx f
   = update ary idx $! f x
 {-# INLINE updateWith' #-}
 
--- | \(O(1)\) Update the element at the given position in this array,
--- without copying.
-unsafeUpdateM :: Array e -> Int -> e -> ST s ()
-unsafeUpdateM ary idx b =
-    CHECK_BOUNDS("unsafeUpdateM", length ary, idx)
+-- | \(O(1)\) Replace the element at the given position in this array by the
+-- result of the action, without copying.
+--
+-- The element is read in the state thread, so the read can't be merged with
+-- one made before an earlier in-place write to the array.
+unsafeModifyM :: Array e -> Int -> (e -> ST s e) -> ST s ()
+unsafeModifyM ary idx f =
+    CHECK_BOUNDS("unsafeModifyM", length ary, idx)
         do mary <- unsafeThaw ary
-           write mary idx b
+           x <- read mary idx
+           x' <- f x
+           write mary idx x'
            _ <- unsafeFreeze mary
            return ()
-{-# INLINE unsafeUpdateM #-}
+{-# INLINE unsafeModifyM #-}
 
 foldl' :: (b -> a -> b) -> b -> Array a -> b
 foldl' f = \ z0 ary0 -> foldl'_ ary0 (length ary0) 0 z0
