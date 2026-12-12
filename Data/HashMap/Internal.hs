@@ -835,7 +835,7 @@ lookupKey k = \m -> fromMaybe# (lookupKeyInSubtree# 0 (hash k) k m)
 {-# INLINE lookupKey #-}
 
 lookupKeyInSubtree# :: Eq k => Shift -> Hash -> k -> HashMap k v -> (# (##) | k #)
-lookupKeyInSubtree# !s !hx kx = \case
+lookupKeyInSubtree# !s !hx !kx = \case
   Empty -> (# (##) | #)
   Leaf hy (L ky _)
     | hx == hy && kx == ky -> (# | ky #)

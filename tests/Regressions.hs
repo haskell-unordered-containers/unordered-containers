@@ -7,10 +7,12 @@
 {-# OPTIONS_GHC -Wno-x-partial #-}
 module Regressions (tests) where
 
-import Control.Exception     (evaluate)
+import Control.Exception     (SomeException, evaluate, try)
 import Control.Monad         (replicateM)
 import Data.Bits             (shiftL)
 import Data.Char             (digitToInt)
+import Data.Either           (isLeft)
+import Data.Proxy            (Proxy (..))
 import Data.Coerce           (coerce)
 import Data.Functor.Identity (Identity (..))
 import Data.Hashable         (Hashable (..))
@@ -38,6 +40,20 @@ import qualified Test.Tasty                  as Tasty
 
 import qualified Data.Foldable  as Foldable
 import           NoThunks.Class (OnlyCheckWhnf (..), noThunksInValues)
+
+-- Issue #614: `lookupKey` and `HashSet.lookupElement` must force the key, as
+-- the docs promise, even when `hash` and `==` ignore their argument.
+issue614 :: Assertion
+issue614 = do
+  let k = Proxy :: Proxy ()
+  -- The documented behaviour: an `undefined` key is evaluated.
+  hm <- try (evaluate (HMS.lookupKey (undefined :: Proxy ()) (HMS.singleton k 'a')))
+  assert (isLeft (hm :: Either SomeException (Maybe (Proxy ()))))
+  hs <- try (evaluate (HS.lookupElement (undefined :: Proxy ()) (HS.singleton k)))
+  assert (isLeft (hs :: Either SomeException (Maybe (Proxy ()))))
+  -- A defined key still finds its entry.
+  HMS.lookupKey k (HMS.singleton k 'a') @?= Just k
+  HS.lookupElement k (HS.singleton k) @?= Just k
 
 issue32 :: Assertion
 issue32 = assert $ isJust $ HMS.lookup 7 m'
@@ -361,6 +377,7 @@ tests :: TestTree
 tests = testGroup "Regression tests"
     [
       testCase "issue32" issue32
+    , testCase "issue614" issue614
     , testCase "issue39a" issue39
     , testProperty "issue39b" propEqAfterDelete
     , testCase "issue254 lazy" issue254Lazy

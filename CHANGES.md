@@ -1,3 +1,10 @@
+## Unreleased
+
+* Bug fixes:
+  * `lookupKey` in `Data.HashMap.Lazy` and `Data.HashMap.Strict`, and `Data.HashSet.lookupElement`,
+    now force the key argument, as their documentation promises, even when `hash` and `==` ignore it
+    ([#614](https://github.com/haskell-unordered-containers/unordered-containers/issues/614)).
+
 ## [0.2.21.1] - November 2026
 
 * Bug fixes:
