@@ -14,7 +14,7 @@ import Data.Char             (digitToInt)
 import Data.Coerce           (coerce)
 import Data.Functor.Identity (Identity (..))
 import Data.Hashable         (Hashable (..))
-import Data.List             (delete, sort)
+import Data.List             (delete, sort, subsequences)
 import Data.Maybe            (fromJust, isJust, isNothing)
 import GHC.Exts              (touch#)
 import GHC.IO                (IO (..))
@@ -166,6 +166,13 @@ issue379StrictUnionWithKey = do
   let m0 = HMS.fromList [(KC 1, 10), (KC 2, 20 :: Int)]
   let m1 = HMS.fromList [(KC 2, 20), (KC 3, 30)]
   let u = HMS.unionWithKey (\(KC i) v0 v1 -> i + v0 + v1) m0 m1
+  mThunkInfo <- noThunksInValues mempty (Foldable.toList u)
+  assert $ isNothing mThunkInfo
+
+issue379StrictUnionWithCollisionLeaf :: Assertion
+issue379StrictUnionWithCollisionLeaf = do
+  let m0 = HMS.fromList [(KC 1, 10), (KC 2, 20 :: Int)]
+  let u = HMS.unionWith (+) m0 (HMS.singleton (KC 2) 20)
   mThunkInfo <- noThunksInValues mempty (Foldable.toList u)
   assert $ isNothing mThunkInfo
 
@@ -332,6 +339,51 @@ issue601 = do
     hashes = sort . map hash . HS.toList
 
 ------------------------------------------------------------------------
+-- Issue #613
+
+data Side = L | R
+  deriving (Eq, Show)
+
+-- | A key that records which map it comes from. '==' ignores the 'Side'.
+data Sided = Sided Side Key
+  deriving Show
+
+instance Eq Sided where
+  Sided _ a == Sided _ b = a == b
+
+instance Hashable Sided where
+  hashWithSalt salt (Sided _ k) = hashWithSalt salt k
+
+-- | Unions keep the left map's key, and pass it to the combining function.
+issue613 :: TestTree
+issue613 = testGroup "issue613"
+    [ testCase "union" $ check $ \ks1 ks2 ->
+        HMS.keys (HMS.union (mk L ks1) (mk R ks2))
+    , testCase "Lazy.unionWithKey, key" $ check $ \ks1 ks2 ->
+        HML.keys (HML.unionWithKey (\_ _ v -> v) (mk L ks1) (mk R ks2))
+    , testCase "Lazy.unionWithKey, argument" $ check $ \ks1 ks2 ->
+        HML.elems (HML.unionWithKey (\k _ _ -> k) (mk L ks1) (mk R ks2))
+    , testCase "Strict.unionWithKey, key" $ check $ \ks1 ks2 ->
+        HMS.keys (HMS.unionWithKey (\_ _ v -> v) (mk L ks1) (mk R ks2))
+    , testCase "Strict.unionWithKey, argument" $ check $ \ks1 ks2 ->
+        HMS.elems (HMS.unionWithKey (\k _ _ -> k) (mk L ks1) (mk R ks2))
+    ]
+  where
+    (kA, kB, kC, _) = collisionAtHash 0
+
+    mk :: Side -> [Key] -> HMS.HashMap Sided Sided
+    mk side ks = HMS.fromList [(k, k) | k <- map (Sided side) ks]
+
+    -- The subsets cover every pairing of empty map, leaf, collision and branch.
+    check :: ([Key] -> [Key] -> [Sided]) -> Assertion
+    check f = sequence_
+      [ sort [(k, show side) | Sided side k <- f ks1 ks2] @?=
+          sort ([(k, show L) | k <- ks1] ++ [(k, show R) | k <- ks2, k `notElem` ks1])
+      | ks1 <- subsets, ks2 <- subsets ]
+
+    subsets = subsequences [kA, kB, kC, incKey kA]
+
+------------------------------------------------------------------------
 -- GHC #27507
 
 -- See Note [Collision loops and the key] in Data.HashMap.Internal.
@@ -349,7 +401,8 @@ collisionLeaves = testGroup "Collision leaves are not thunks"
         , t "alterF, key present" $ \v -> fromJust (sAlterF v kA ab)
         , t "alterF, key absent" $ \v -> fromJust (sAlterF v kC ab)
         , t "unionWith, leaf and collision" $ \v -> sUnionWith (HMS.singleton kA v) ab
-        , t "unionWith, collision and leaf" $ \v -> sUnionWith ab (HMS.singleton kA v)
+        , t "unionWith, collision and leaf, key present" $ \v -> sUnionWith ab (HMS.singleton kA v)
+        , t "unionWith, collision and leaf, key absent" $ \v -> sUnionWith ab (HMS.singleton kC v)
         , t "unionWith, two collisions" $ \v -> sUnionWith ab (HMS.fromList [(kA, v), (kC, v)])
         , t "differenceWith" $ \v -> sDifferenceWith ab (HMS.singleton kA v)
         , t "intersectionWith, two collisions" $ \v -> sIntersectionWith ab (HMS.fromList [(kA, v), (kB, v)])
@@ -370,7 +423,8 @@ collisionLeaves = testGroup "Collision leaves are not thunks"
         , t "alterF, key present" $ \v -> fromJust (lAlterF v kA ab)
         , t "alterF, key absent" $ \v -> fromJust (lAlterF v kC ab)
         , t "unionWith, leaf and collision" $ \v -> lUnionWith (HML.singleton kA v) ab
-        , t "unionWith, collision and leaf" $ \v -> lUnionWith ab (HML.singleton kA v)
+        , t "unionWith, collision and leaf, key present" $ \v -> lUnionWith ab (HML.singleton kA v)
+        , t "unionWith, collision and leaf, key absent" $ \v -> lUnionWith ab (HML.singleton kC v)
         , t "unionWith, two collisions" $ \v -> lUnionWith ab (HML.fromList [(kA, v), (kC, v)])
         , t "differenceWith" $ \v -> lDifferenceWith ab (HML.singleton kA v)
         , t "intersectionWith, two collisions" $ \v -> lIntersectionWith ab (HML.fromList [(kA, v), (kB, v)])
@@ -486,6 +540,7 @@ tests = testGroup "Regression tests"
           , testCase "union" issue379Union
           , testCase "Strict.unionWith" issue379StrictUnionWith
           , testCase "Strict.unionWithKey" issue379StrictUnionWithKey
+          , testCase "Strict.unionWith, collision and leaf" issue379StrictUnionWithCollisionLeaf
           ]
     , testGroup "issue381"
           [ testCase "mapMaybe" issue381mapMaybe
@@ -497,5 +552,6 @@ tests = testGroup "Regression tests"
     , issue491
     , issue599
     , testCase "issue601" issue601
+    , issue613
     , collisionLeaves
     ]

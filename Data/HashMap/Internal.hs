@@ -133,6 +133,7 @@ module Data.HashMap.Internal
     , updateFullArray
     , updateFullArrayM
     , updateFullArrayWith'
+    , updateOrSnocKeepingKey
     , updateOrConcatWithKey
     , filterMapAux
     , equalKeys
@@ -1687,7 +1688,7 @@ unionWithKey f = go 0
         | h1 == h2  = Collision h1 (updateOrSnocWithKey (\k a b -> (# f k a b #)) k1 v1 ls2)
         | otherwise = goDifferentHash s h1 h2 t1 t2
     go s t1@(Collision h1 ls1) t2@(Leaf h2 (L k2 v2))
-        | h1 == h2  = Collision h1 (updateOrSnocWithKey (\k a b -> (# f k b a #)) k2 v2 ls1)
+        | h1 == h2  = Collision h1 (updateOrSnocKeepingKey (\k a b -> (# f k a b #)) k2 v2 ls1)
         | otherwise = goDifferentHash s h1 h2 t1 t2
     go s t1@(Collision h1 ls1) t2@(Collision h2 ls2)
         | h1 == h2  = Collision h1 (updateOrConcatWithKey (\k a b -> (# f k a b #)) ls1 ls2)
@@ -2877,6 +2878,22 @@ updateOrSnocWithKey f !k v !ary = go 0 (A.length ary)
                                             (# v2 #) -> A.update ary i (L k v2)
                              | otherwise -> go (i+1) n
 {-# INLINABLE updateOrSnocWithKey #-}
+
+-- | Like 'updateOrSnocWithKey', but if the key is already in the array, that
+-- key is kept and passed to the combining function. The function's value
+-- arguments are the old and the new value, in this order.
+updateOrSnocKeepingKey :: Eq k => (k -> v -> v -> (# v #)) -> k -> v -> Array (Leaf k v)
+                       -> Array (Leaf k v)
+updateOrSnocKeepingKey f !k v !ary =
+  lookupInArrayCont
+    (\_ -> A.snoc ary $ L k v)
+    (\y i -> case A.index# ary i of
+        -- Re-reading the key lets GHC see that it's evaluated.
+        -- See Note [Collision loops and the key].
+        (# L kx _ #) -> case f kx y v of
+          (# v' #) -> A.update ary i $! L kx v')
+    k ary
+{-# INLINABLE updateOrSnocKeepingKey #-}
 
 updateOrConcatWithKey :: Eq k => (k -> v -> v -> (# v #)) -> Array (Leaf k v) -> Array (Leaf k v) -> Array (Leaf k v)
 updateOrConcatWithKey f ary1 ary2 = A.run $ do
