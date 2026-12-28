@@ -1601,31 +1601,15 @@ isSubmapOfBy comp !m1 !m2 = go 0 m1 m2
 
 -- | \(O(\min n m))\) Checks if a bitmap indexed node is a submap of another.
 submapBitmapIndexed :: (HashMap k v1 -> HashMap k v2 -> Bool) -> Bitmap -> Array (HashMap k v1) -> Bitmap -> Array (HashMap k v2) -> Bool
-submapBitmapIndexed comp !b1 !ary1 !b2 !ary2 = subsetBitmaps && go 0 0 (b1Orb2 .&. negate b1Orb2)
+submapBitmapIndexed comp !b1 !ary1 !b2 !ary2 = b1 .&. b2 == b1 && go 0 b1
   where
-    go :: Int -> Int -> Bitmap -> Bool
-    go !i !j !m
-
-      -- Note: m can overflow to 0 when maxChildren == WORD_SIZE_IN_BITS. See
-      -- #491. In that case there needs to be a check '| m == 0 = True'
-      | m > b1Orb2 = True
-
-      -- In case a key is both in ary1 and ary2, check ary1[i] <= ary2[j] and
-      -- increment the indices i and j.
-      | b1Andb2 .&. m /= 0
-      , (# st1 #) <- A.index# ary1 i
-      , (# st2 #) <- A.index# ary2 j
-        = comp st1 st2 && go (i+1) (j+1) (m `unsafeShiftL` 1)
-
-      -- In case a key occurs in ary1, but not ary2, only increment index j.
-      | b2 .&. m /= 0 = go i (j+1) (m `unsafeShiftL` 1)
-
-      -- In case a key neither occurs in ary1 nor ary2, continue.
-      | otherwise = go i j (m `unsafeShiftL` 1)
-
-    b1Andb2 = b1 .&. b2
-    b1Orb2  = b1 .|. b2
-    subsetBitmaps = b1Orb2 == b2
+    -- Iterate over the nonzero bits of b1. i is the corresponding index in ary1.
+    go :: Int -> Bitmap -> Bool
+    go !i !b
+      | b == 0 = True
+      | (# st1 #) <- A.index# ary1 i
+      , (# st2 #) <- A.index# ary2 (sparseIndex b2 (b .&. negate b))
+      = comp st1 st2 && go (i + 1) (b .&. (b - 1))
 {-# INLINABLE submapBitmapIndexed #-}
 
 ------------------------------------------------------------------------
@@ -2284,27 +2268,24 @@ intersectionArrayBy ::
   Array (HashMap k v2) ->
   HashMap k v3
 intersectionArrayBy f !b1 !b2 !ary1 !ary2
-  | b1 .&. b2 == 0 = Empty
+  | bIntersect == 0 = Empty
   | otherwise = runST $ do
     mary <- A.new_ $ popCount bIntersect
-    -- iterate over nonzero bits of b1 .|. b2
-    let go !i !i1 !i2 !b !bFinal
+    -- Iterate over the nonzero bits of b1 .&. b2.
+    let go !i !b !bFinal
           | b == 0 = pure (i, bFinal)
-          | testBit $ b1 .&. b2 = do
-            x1 <- A.indexM ary1 i1
-            x2 <- A.indexM ary2 i2
+          | otherwise = do
+            x1 <- A.indexM ary1 (sparseIndex b1 m)
+            x2 <- A.indexM ary2 (sparseIndex b2 m)
             case f x1 x2 of
-              Empty -> go i (i1 + 1) (i2 + 1) b' (bFinal .&. complement m)
-              _ -> do
-                A.write mary i $! f x1 x2
-                go (i + 1) (i1 + 1) (i2 + 1) b' bFinal
-          | testBit b1 = go i (i1 + 1) i2 b' bFinal
-          | otherwise = go i i1 (i2 + 1) b' bFinal
+              Empty -> go i b' (bFinal .&. complement m)
+              x -> do
+                A.write mary i x
+                go (i + 1) b' bFinal
           where
-            m = 1 `unsafeShiftL` countTrailingZeros b
-            testBit x = x .&. m /= 0
-            b' = b .&. complement m
-    (len, bFinal) <- go 0 0 0 bCombined bIntersect
+            m = b .&. negate b
+            b' = b .&. (b - 1)
+    (len, bFinal) <- go 0 bIntersect bIntersect
     case len of
       0 -> pure Empty
       1 -> do
@@ -2314,7 +2295,6 @@ intersectionArrayBy f !b1 !b2 !ary1 !ary2
           else BitmapIndexed bFinal <$> (A.unsafeFreeze =<< A.shrink mary 1)
       _ -> bitmapIndexedOrFull bFinal <$> (A.unsafeFreeze =<< A.shrink mary len)
   where
-    bCombined = b1 .|. b2
     bIntersect = b1 .&. b2
 {-# INLINE intersectionArrayBy #-}
 
