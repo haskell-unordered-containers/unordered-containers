@@ -752,7 +752,8 @@ lookupCont ::
      Eq k
   => ((# #) -> r)    -- Absent continuation
   -> (k -> v -> Int -> r)
-     -- Present continuation. The key is the one stored in the map.
+     -- Present continuation. The key is the one stored in the map. Don't write
+     -- it to a collision array: See Note [Collision loops and the key].
   -> Hash -- The hash of the key
   -> k
   -> Shift
@@ -830,34 +831,14 @@ infixl 9 !
 --
 -- @since 0.2.21
 lookupKey :: Hashable k => k -> HashMap k v -> Maybe k
-lookupKey k = \m -> fromMaybe# (lookupKeyInSubtree# 0 (hash k) k m)
-  where
-    fromMaybe# (# (##) | #) = Nothing
-    fromMaybe# (# | a #) = Just a
+lookupKey k = \m -> case lookupKey# k m of
+  (# (# #) | #) -> Nothing
+  (# | kx #) -> Just kx
 {-# INLINE lookupKey #-}
 
-lookupKeyInSubtree# :: Eq k => Shift -> Hash -> k -> HashMap k v -> (# (##) | k #)
-lookupKeyInSubtree# !s !hx !kx = \case
-  Empty -> (# (##) | #)
-  Leaf hy (L ky _)
-    | hx == hy && kx == ky -> (# | ky #)
-    | otherwise -> (# (##) | #)
-  BitmapIndexed b ary
-    | m .&. b == 0 -> (# (##) | #)
-    | otherwise -> case A.index# ary i of
-        (# st #) -> lookupKeyInSubtree# (nextShift s) hx kx st
-    where
-      m = mask hx s
-      i = sparseIndex b m
-  Full ary -> case A.index# ary (index hx s) of
-    (# st #) -> lookupKeyInSubtree# (nextShift s) hx kx st
-  Collision hy ary
-    | hx == hy
-    , Just i <- indexOf kx ary
-    , (# L ky _ #) <- A.index# ary i
-    -> (# | ky #)
-    | otherwise -> (# (##) | #)
-{-# INLINABLE lookupKeyInSubtree# #-}
+lookupKey# :: Hashable k => k -> HashMap k v -> (# (# #) | k #)
+lookupKey# k m = lookupCont (\_ -> (# (# #) | #)) (\kx _v _i -> (# | kx #)) (hash k) k 0 m
+{-# INLINABLE lookupKey# #-}
 
 -- | Create a 'Collision' value with two 'Leaf' values.
 collision :: Hash -> Leaf k v -> Leaf k v -> HashMap k v
@@ -2809,7 +2790,8 @@ fromListWithKey f = \ xs -> runST $ foldlST' (\ m (k, v) -> unsafeInsertWithKey 
 -- Array operations
 
 -- | \(O(n)\) Look up the value associated with the given key in an
--- array. The present continuation also receives the stored key.
+-- array. The present continuation also receives the stored key, which it
+-- shouldn't write to an array: See Note [Collision loops and the key].
 lookupInArrayCont ::
 #if defined(__GLASGOW_HASKELL__)
   forall rep (r :: TYPE rep) k v.
