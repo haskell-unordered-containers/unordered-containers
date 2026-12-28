@@ -16,6 +16,7 @@ import Data.Functor.Identity (Identity (..))
 import Data.Hashable         (Hashable (..))
 import Data.List             (delete, sort)
 import Data.Maybe            (fromJust, isJust, isNothing)
+import Data.Typeable         (Typeable)
 import GHC.Exts              (touch#)
 import GHC.IO                (IO (..))
 import Numeric.Natural       (Natural)
@@ -471,6 +472,49 @@ lFromListWith = HML.fromListWith (+)
 {-# NOINLINE lFromListWith #-}
 
 ------------------------------------------------------------------------
+-- Issue #612
+
+issue612 :: TestTree
+issue612 = testGroup "issue612"
+    [ testCase "BitmapIndexed" $ do
+        s <- evaluate $ HMS.keysSet $ mapWithKeys $ kA : kB : take 3 keys
+        case HS.toMap s of
+          t@HMI.BitmapIndexed{} -> assertNoThunks t
+          _                     -> assertFailure "Expected a BitmapIndexed"
+    , testCase "Full" $ do
+        s <- evaluate $ HMS.keysSet $ mapWithKeys $ kA : kB : take 100 keys
+        case HS.toMap s of
+          t@HMI.Full{} -> assertNoThunks t
+          _            -> assertFailure "Expected a Full"
+    ]
+  where
+    (kA, kB, k0, _) = collisionAtHash 0
+    keys = iterate incKey (incKey k0)
+
+    mapWithKeys :: [Key] -> HMS.HashMap Key Int
+    mapWithKeys ks = HMS.fromList (zip ks [0..])
+
+    assertNoThunks :: HMI.HashMap Key () -> Assertion
+    assertNoThunks t = case t of
+      HMI.Empty               -> pure ()
+      HMI.Leaf _ (HMI.L _ v)  -> assertWhnf [v]
+      HMI.BitmapIndexed _ ary -> assertNoThunksInChildren (A.toList ary)
+      HMI.Full ary            -> assertNoThunksInChildren (A.toList ary)
+      HMI.Collision _ ary     -> do
+        assertWhnf (A.toList ary)
+        assertWhnf [v | HMI.L _ v <- A.toList ary]
+
+    assertNoThunksInChildren ts = do
+      -- Before recursing, which evaluates the children.
+      assertWhnf ts
+      mapM_ assertNoThunks ts
+
+    assertWhnf :: forall a. Typeable a => [a] -> Assertion
+    assertWhnf xs = do
+      mThunkInfo <- noThunksInValues mempty (coerce xs :: [OnlyCheckWhnf a])
+      assert $ isNothing mThunkInfo
+
+------------------------------------------------------------------------
 -- * Test list
 
 tests :: TestTree
@@ -498,4 +542,5 @@ tests = testGroup "Regression tests"
     , issue599
     , testCase "issue601" issue601
     , collisionLeaves
+    , issue612
     ]

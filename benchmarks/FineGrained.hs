@@ -38,7 +38,8 @@ main =
           bUnions,
           bIntersection,
           bDifference,
-          bDifferenceWith
+          bDifferenceWith,
+          bKeysSet
         ],
       bgroup "HashSet" [bSetFromList]
     ]
@@ -571,6 +572,17 @@ bDifferenceWithEqual =
   ]
   where
     b size = bench (show size) . whnf (\m -> HM.differenceWith differenceWithF m m)
+
+-- 'Data.HashSet.size' ensures that the entire spine of the set is built.
+bKeysSet :: Benchmark
+bKeysSet =
+  bgroup
+    "keysSet"
+    [ bgroup' "Bytes" genBytesMap b,
+      bgroup' "Int" genIntMap b
+    ]
+  where
+    b s = bench (show s) . whnf (Data.HashSet.size . HM.keysSet)
 
 bSetFromList :: Benchmark
 bSetFromList =

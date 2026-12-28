@@ -105,12 +105,13 @@ import Data.Semigroup           (Semigroup (..), stimesIdempotentMonoid)
 import Prelude                  hiding (Foldable (..), filter, map)
 import Text.Read
 
-import qualified Data.Data                  as Data
-import qualified Data.Foldable              as Foldable
-import qualified Data.HashMap.Internal      as H
-import qualified Data.List                  as List
-import qualified GHC.Exts                   as Exts
-import qualified Language.Haskell.TH.Syntax as TH
+import qualified Data.Data                   as Data
+import qualified Data.Foldable               as Foldable
+import qualified Data.HashMap.Internal       as H
+import qualified Data.HashMap.Internal.Array as A
+import qualified Data.List                   as List
+import qualified GHC.Exts                    as Exts
+import qualified Language.Haskell.TH.Syntax  as TH
 
 -- | A set of values.  A set cannot contain duplicate values.
 newtype HashSet a = HashSet {
@@ -284,12 +285,21 @@ fromMap = HashSet
 
 -- | \(O(n)\) Produce a 'HashSet' of all the keys in the given 'HashMap'.
 --
--- >>> HashSet.keysSet (HashMap.fromList [(1, "a"), (2, "b")]
+-- >>> HashSet.keysSet (HashMap.fromList [(1, "a"), (2, "b")])
 -- fromList [1,2]
 --
 -- @since 0.2.10.0
 keysSet :: HashMap k a -> HashSet k
-keysSet m = fromMap (() <$ m)
+keysSet m = fromMap (go m)
+  where
+    -- Thunks for the subtrees would retain the map's values.
+    go :: HashMap k a -> HashMap k ()
+    go H.Empty                 = H.Empty
+    go (H.Leaf h (H.L k _))    = H.Leaf h (H.L k ())
+    go (H.BitmapIndexed b ary) = H.BitmapIndexed b (A.map' go ary)
+    go (H.Full ary)            = H.Full (A.map' go ary)
+    go (H.Collision h ary)     =
+        H.Collision h (A.map' (\(H.L k _) -> H.L k ()) ary)
 
 -- | \(O(n \log m)\) Inclusion of sets.
 --
