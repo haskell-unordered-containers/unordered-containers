@@ -5,7 +5,8 @@ module Strictness (tests) where
 import Control.Arrow                (second)
 import Control.Monad                (guard)
 import Data.Foldable                (Foldable (..))
-import Data.Hashable                (Hashable)
+import Data.Functor.Const           (Const (..))
+import Data.Hashable                (Hashable (..))
 import Data.HashMap.Strict          (HashMap)
 import Data.Maybe                   (fromMaybe, isJust)
 import Test.ChasingBottoms.IsBottom
@@ -13,13 +14,16 @@ import Test.QuickCheck              (Arbitrary (..), Property, (.&&.), (===))
 import Test.QuickCheck.Function
 import Test.QuickCheck.Poly         (A)
 import Test.Tasty                   (TestTree, testGroup)
+import Test.Tasty.HUnit             (assertBool, testCase)
 import Test.Tasty.QuickCheck        (testProperty)
 import Text.Show.Functions          ()
 import Util.Key                     (Key)
 
 import Prelude hiding (Foldable (..))
 
+import qualified Data.HashMap.Lazy   as HML
 import qualified Data.HashMap.Strict as HM
+import qualified Data.HashSet        as HS
 
 instance (Hashable k, Arbitrary k, Arbitrary v) => Arbitrary (HashMap k v) where
   arbitrary = HM.fromList <$> arbitrary
@@ -31,20 +35,8 @@ instance (Hashable k, Arbitrary k, Arbitrary v) => Arbitrary (HashMap k v) where
 ------------------------------------------------------------------------
 -- ** Strict module
 
-pSingletonKeyStrict :: Int -> Bool
-pSingletonKeyStrict v = isBottom $ HM.singleton (bottom :: Key) v
-
 pSingletonValueStrict :: Key -> Bool
 pSingletonValueStrict k = isBottom $ HM.singleton k (bottom :: Int)
-
-pLookupDefaultKeyStrict :: Int -> HashMap Key Int -> Bool
-pLookupDefaultKeyStrict def m = isBottom $ HM.lookupDefault def bottom m
-
-pFindWithDefaultKeyStrict :: Int -> HashMap Key Int -> Bool
-pFindWithDefaultKeyStrict def m = isBottom $ HM.findWithDefault def bottom m
-
-pAdjustKeyStrict :: (Int -> Int) -> HashMap Key Int -> Bool
-pAdjustKeyStrict f m = isBottom $ HM.adjust f bottom m
 
 pAdjustValueStrict :: Key -> HashMap Key Int -> Bool
 pAdjustValueStrict k m
@@ -53,14 +45,8 @@ pAdjustValueStrict k m
         []     -> True
         (k':_) -> isBottom $ HM.adjust (const bottom) k' m
 
-pInsertKeyStrict :: Int -> HashMap Key Int -> Bool
-pInsertKeyStrict v m = isBottom $ HM.insert bottom v m
-
 pInsertValueStrict :: Key -> HashMap Key Int -> Bool
 pInsertValueStrict k m = isBottom $ HM.insert k bottom m
-
-pInsertWithKeyStrict :: (Int -> Int -> Int) -> Int -> HashMap Key Int -> Bool
-pInsertWithKeyStrict f v m = isBottom $ HM.insertWith f bottom v m
 
 pInsertWithValueStrict :: (Int -> Int -> Int) -> Key -> Int -> HashMap Key Int
                        -> Bool
@@ -68,15 +54,8 @@ pInsertWithValueStrict f k v m
     | HM.member k m = isBottom $ HM.insertWith (const2 bottom) k v m
     | otherwise     = isBottom $ HM.insertWith f k bottom m
 
-pFromListKeyStrict :: Bool
-pFromListKeyStrict = isBottom $ HM.fromList [(undefined :: Key, 1 :: Int)]
-
 pFromListValueStrict :: Key -> Bool
 pFromListValueStrict k = isBottom $ HM.fromList [(k, undefined)]
-
-pFromListWithKeyStrict :: (Int -> Int -> Int) -> Bool
-pFromListWithKeyStrict f =
-    isBottom $ HM.fromListWith f [(undefined :: Key, 1 :: Int)]
 
 -- The strictness properties of 'fromListWith' are not entirely
 -- trivial.
@@ -137,6 +116,63 @@ pFromListWithValueResultStrict lst comb_lazy calc_good_raw
     recover a = a <$ guard (not $ isBottom a)
 
 ------------------------------------------------------------------------
+-- ** Key-strictness
+
+-- | 'hash' and '==' ignore their arguments, so only the function under test
+-- can force the key. Hashing a 'Key' would force it.
+data LazyKey = LazyKey
+
+instance Eq LazyKey where
+  _ == _ = True
+
+instance Hashable LazyKey where
+  hashWithSalt salt _ = salt
+
+-- The values are @()@, so that inserting into the singleton map can take the
+-- shortcut that returns the original map.
+forcesKey :: String -> (LazyKey -> HashMap LazyKey () -> a) -> TestTree
+forcesKey name f = testCase name $ do
+  assertBool "empty map" $ isBottom $ f bottom HM.empty
+  assertBool "singleton map" $ isBottom $ f bottom (HM.singleton LazyKey ())
+
+keyStrictnessTests :: TestTree
+keyStrictnessTests = testGroup "Key arguments are forced"
+    [ testGroup "HashMap.Lazy and HashMap.Strict"
+      [ forcesKey "member" HM.member
+      , forcesKey "lookup" HM.lookup
+      , forcesKey "!?" $ flip (HM.!?)
+      , forcesKey "findWithDefault" $ HM.findWithDefault ()
+      , forcesKey "!" $ flip (HM.!)
+      , forcesKey "lookupKey" HM.lookupKey
+      , forcesKey "delete" HM.delete
+      ]
+    , testGroup "HashMap.Lazy"
+      [ forcesKey "insert" $ \k -> HML.insert k ()
+      , forcesKey "insertWith" $ \k -> HML.insertWith const k ()
+      , forcesKey "adjust" $ HML.adjust id
+      , forcesKey "update" $ HML.update Just
+      , forcesKey "alter" $ HML.alter id
+      , forcesKey "alterF, Const" $ HML.alterF (\_ -> Const ())
+      , forcesKey "alterF, Maybe" $ HML.alterF (\_ -> Nothing)
+      , forcesKey "fromList" $ \k m -> HML.fromList (HML.toList m ++ [(k, ())])
+      ]
+    , testGroup "HashMap.Strict"
+      [ forcesKey "insert" $ \k -> HM.insert k ()
+      , forcesKey "insertWith" $ \k -> HM.insertWith const k ()
+      , forcesKey "adjust" $ HM.adjust id
+      , forcesKey "update" $ HM.update Just
+      , forcesKey "alter" $ HM.alter id
+      , forcesKey "alterF, Const" $ HM.alterF (\_ -> Const ())
+      , forcesKey "alterF, Maybe" $ HM.alterF (\_ -> Nothing)
+      , forcesKey "fromList" $ \k m -> HM.fromList (HM.toList m ++ [(k, ())])
+      ]
+    , testGroup "HashSet"
+      [ forcesKey "lookupElement" $ \k -> HS.lookupElement k . HS.fromMap
+      , forcesKey "insert" $ \k -> HS.insert k . HS.fromMap
+      ]
+    ]
+
+------------------------------------------------------------------------
 -- * Test list
 
 tests :: TestTree
@@ -144,32 +180,18 @@ tests = testGroup "Strictness"
     [
     -- Basic interface
       testGroup "HashMap.Strict"
-      [ testProperty "singleton is key-strict" pSingletonKeyStrict
-      , testProperty "singleton is value-strict" pSingletonValueStrict
-      , testProperty "member is key-strict" $ keyStrict HM.member
-      , testProperty "lookup is key-strict" $ keyStrict HM.lookup
-      , testProperty "lookupDefault is key-strict" pLookupDefaultKeyStrict
-      , testProperty "findWithDefault is key-strict" pFindWithDefaultKeyStrict
-      , testProperty "! is key-strict" $ keyStrict (flip (HM.!))
-      , testProperty "delete is key-strict" $ keyStrict HM.delete
-      , testProperty "adjust is key-strict" pAdjustKeyStrict
+      [ testProperty "singleton is value-strict" pSingletonValueStrict
       , testProperty "adjust is value-strict" pAdjustValueStrict
-      , testProperty "insert is key-strict" pInsertKeyStrict
       , testProperty "insert is value-strict" pInsertValueStrict
-      , testProperty "insertWith is key-strict" pInsertWithKeyStrict
       , testProperty "insertWith is value-strict" pInsertWithValueStrict
-      , testProperty "fromList is key-strict" pFromListKeyStrict
       , testProperty "fromList is value-strict" pFromListValueStrict
-      , testProperty "fromListWith is key-strict" pFromListWithKeyStrict
       , testProperty "fromListWith is value-strict" pFromListWithValueResultStrict
       ]
+    , keyStrictnessTests
     ]
 
 ------------------------------------------------------------------------
 -- * Utilities
-
-keyStrict :: (Key -> HashMap Key Int -> a) -> HashMap Key Int -> Bool
-keyStrict f m = isBottom $ f bottom m
 
 const2 :: a -> b -> c -> a
 const2 x _ _ = x
