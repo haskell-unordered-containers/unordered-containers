@@ -14,7 +14,7 @@ import Data.Char             (digitToInt)
 import Data.Coerce           (coerce)
 import Data.Functor.Identity (Identity (..))
 import Data.Hashable         (Hashable (..))
-import Data.List             (delete, sort, subsequences)
+import Data.List             (delete, sort)
 import Data.Maybe            (fromJust, isJust, isNothing)
 import GHC.Exts              (touch#)
 import GHC.IO                (IO (..))
@@ -37,6 +37,7 @@ import qualified Data.HashSet                as HS
 import qualified Test.Tasty                  as Tasty
 
 import qualified Data.Foldable  as Foldable
+import qualified Data.List      as List
 import           NoThunks.Class (OnlyCheckWhnf (..), noThunksInValues)
 
 issue32 :: Assertion
@@ -354,34 +355,65 @@ instance Eq Sided where
 instance Hashable Sided where
   hashWithSalt salt (Sided _ k) = hashWithSalt salt k
 
--- | Unions keep the left map's key, and pass it to the combining function.
+-- | When a key occurs in both maps, the first map's key is kept and passed to
+-- the combining function.
 issue613 :: TestTree
 issue613 = testGroup "issue613"
-    [ testCase "union" $ check $ \ks1 ks2 ->
-        HMS.keys (HMS.union (mk L ks1) (mk R ks2))
-    , testCase "Lazy.unionWithKey, key" $ check $ \ks1 ks2 ->
-        HML.keys (HML.unionWithKey (\_ _ v -> v) (mk L ks1) (mk R ks2))
-    , testCase "Lazy.unionWithKey, argument" $ check $ \ks1 ks2 ->
-        HML.elems (HML.unionWithKey (\k _ _ -> k) (mk L ks1) (mk R ks2))
-    , testCase "Strict.unionWithKey, key" $ check $ \ks1 ks2 ->
-        HMS.keys (HMS.unionWithKey (\_ _ v -> v) (mk L ks1) (mk R ks2))
-    , testCase "Strict.unionWithKey, argument" $ check $ \ks1 ks2 ->
-        HMS.elems (HMS.unionWithKey (\k _ _ -> k) (mk L ks1) (mk R ks2))
+    [ testGroup "HashSet"
+        [ t "union" List.union $ \a b ->
+            HS.toList (HS.union (HMS.keysSet a) (HMS.keysSet b))
+        , t "intersection" List.intersect $ \a b ->
+            HS.toList (HS.intersection (HMS.keysSet a) (HMS.keysSet b))
+        ]
+    , testGroup "Lazy"
+        [ t "union" List.union $ \a b -> HML.keys (HML.union a b)
+        , t "intersection" List.intersect $ \a b -> HML.keys (HML.intersection a b)
+        , t "unionWithKey, key" List.union $ \a b ->
+            HML.keys (HML.unionWithKey (\_ _ y -> y) a b)
+        , t "unionWithKey, argument" List.union $ \a b ->
+            HML.elems (HML.unionWithKey (\k _ _ -> k) a b)
+        , t "intersectionWithKey, key" List.intersect $ \a b ->
+            HML.keys (HML.intersectionWithKey (\_ _ y -> y) a b)
+        , t "intersectionWithKey, argument" List.intersect $ \a b ->
+            HML.elems (HML.intersectionWithKey (\k _ _ -> k) a b)
+        , t "differenceWithKey, key" const $ \a b ->
+            HML.keys (HML.differenceWithKey (\_ _ y -> Just y) a b)
+        , t "differenceWithKey, argument" const $ \a b ->
+            HML.elems (HML.differenceWithKey (\k _ _ -> Just k) a b)
+        ]
+    , testGroup "Strict"
+        [ t "unionWithKey, key" List.union $ \a b ->
+            HMS.keys (HMS.unionWithKey (\_ _ y -> y) a b)
+        , t "unionWithKey, argument" List.union $ \a b ->
+            HMS.elems (HMS.unionWithKey (\k _ _ -> k) a b)
+        , t "intersectionWithKey, key" List.intersect $ \a b ->
+            HMS.keys (HMS.intersectionWithKey (\_ _ y -> y) a b)
+        , t "intersectionWithKey, argument" List.intersect $ \a b ->
+            HMS.elems (HMS.intersectionWithKey (\k _ _ -> k) a b)
+        , t "differenceWithKey, key" const $ \a b ->
+            HMS.keys (HMS.differenceWithKey (\_ _ y -> Just y) a b)
+        , t "differenceWithKey, argument" const $ \a b ->
+            HMS.elems (HMS.differenceWithKey (\k _ _ -> Just k) a b)
+        ]
     ]
   where
     (kA, kB, kC, _) = collisionAtHash 0
 
+    -- The subsets cover every pairing of empty map, leaf, collision and branch.
+    subsets = List.subsequences [kA, kB, kC, incKey kA]
+
     mk :: Side -> [Key] -> HMS.HashMap Sided Sided
     mk side ks = HMS.fromList [(k, k) | k <- map (Sided side) ks]
 
-    -- The subsets cover every pairing of empty map, leaf, collision and branch.
-    check :: ([Key] -> [Key] -> [Sided]) -> Assertion
-    check f = sequence_
-      [ sort [(k, show side) | Sided side k <- f ks1 ks2] @?=
-          sort ([(k, show L) | k <- ks1] ++ [(k, show R) | k <- ks2, k `notElem` ks1])
+    t :: String
+      -> ([Key] -> [Key] -> [Key])
+      -- ^ The keys expected in the result
+      -> (HMS.HashMap Sided Sided -> HMS.HashMap Sided Sided -> [Sided])
+      -> TestTree
+    t name model f = testCase name $ sequence_
+      [ sort [(k, show side) | Sided side k <- f (mk L ks1) (mk R ks2)] @?=
+          sort [(k, show (if k `elem` ks1 then L else R)) | k <- model ks1 ks2]
       | ks1 <- subsets, ks2 <- subsets ]
-
-    subsets = subsequences [kA, kB, kC, incKey kA]
 
 ------------------------------------------------------------------------
 -- GHC #27507
