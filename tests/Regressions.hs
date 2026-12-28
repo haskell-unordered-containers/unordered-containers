@@ -399,8 +399,10 @@ issue613 = testGroup "issue613"
   where
     (kA, kB, kC, _) = collisionAtHash 0
 
-    -- The subsets cover every pairing of empty map, leaf, collision and branch.
-    subsets = List.subsequences [kA, kB, kC, incKey kA]
+    -- These cover every pairing of empty map, leaf, collision, BitmapIndexed
+    -- and Full. The Full node contains a leaf or a collision for kA's hash.
+    subsets = List.subsequences [kA, kB, kC, incKey kA] ++ [full, kB : full]
+    full = take 32 (iterate incKey kA)
 
     mk :: Side -> [Key] -> HMS.HashMap Sided Sided
     mk side ks = HMS.fromList [(k, k) | k <- map (Sided side) ks]

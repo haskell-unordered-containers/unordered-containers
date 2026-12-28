@@ -2164,7 +2164,7 @@ updateCollision f !h !k !ary orig =
                   -> Leaf h l
                   | otherwise -> Collision h (A.delete ary i)
           Just v' | v' `ptrEq` v -> orig
-                  | otherwise -> Collision h (A.update ary i $! L kx v'))
+                  | otherwise -> Collision h (A.update ary i $ L kx v'))
     k ary
 {-# INLINABLE updateCollision #-}
 
@@ -2896,7 +2896,7 @@ updateOrSnocKeepingKey f !k v !ary =
     (\_ y i -> case A.index# ary i of
         -- See Note [Collision loops and the key] for re-reading the key.
         (# L kx _ #) -> case f kx y v of
-          (# v' #) -> A.update ary i $! L kx v')
+          (# v' #) -> A.update ary i $ L kx v')
     k ary
 {-# INLINABLE updateOrSnocKeepingKey #-}
 
