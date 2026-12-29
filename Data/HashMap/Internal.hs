@@ -2285,7 +2285,24 @@ intersectionArrayBy f !b1 !b2 !ary1 !ary2
           where
             m = b .&. negate b
             b' = b .&. (b - 1)
-    (len, bFinal) <- go 0 bIntersect bIntersect
+        -- With equal bitmaps, j is the index in both arrays.
+        goSame !i !j !b !bFinal
+          | b == 0 = pure (i, bFinal)
+          | otherwise = do
+            x1 <- A.indexM ary1 j
+            x2 <- A.indexM ary2 j
+            case f x1 x2 of
+              Empty -> goSame i (j + 1) b' (bFinal .&. complement m)
+              x -> do
+                A.write mary i x
+                goSame (i + 1) (j + 1) b' bFinal
+          where
+            m = b .&. negate b
+            b' = b .&. (b - 1)
+    (len, bFinal) <-
+      if b1 == b2
+        then goSame 0 0 bIntersect bIntersect
+        else go 0 bIntersect bIntersect
     case len of
       0 -> pure Empty
       1 -> do
