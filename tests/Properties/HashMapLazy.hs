@@ -34,6 +34,7 @@ import Test.Tasty.QuickCheck       (testProperty)
 import Util.Key                    (Key, incKey, keyToInt)
 
 import qualified Data.Foldable   as Foldable
+import qualified Data.HashSet    as HS
 import qualified Data.List       as List
 import qualified Test.QuickCheck as QC
 
@@ -456,6 +457,12 @@ tests =
       \(m :: HMKI) -> List.sort (HM.elems m) === List.sort (M.elems (toOrdMap m))
     , testProperty "keys" $
       \(m :: HMKI) -> List.sort (HM.keys m) === List.sort (M.keys (toOrdMap m))
+    , testGroup "keysSet"
+      [ testProperty "model" $
+        \(m :: HMKI) -> HM.keysSet m === HS.fromList (M.keys (toOrdMap m))
+      , testProperty "valid" $
+        \(m :: HMKI) -> isValid (HS.toMap (HM.keysSet m))
+      ]
     , testGroup "fromList"
       [ testProperty "model" $
         \(kvs :: [(Key, Int)]) -> toOrdMap (HM.fromList kvs) === M.fromList kvs
