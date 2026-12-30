@@ -213,7 +213,6 @@ tests =
 #if defined(STRICT)
       , testProperty "returns the original map if the value is unchanged" $
         \k (m :: HMKI) -> QC.ioProperty $ do
-          -- ptrEq doesn't evaluate its arguments.
           x <- evaluate m
           y <- evaluate (HM.adjust id k x)
           pure (ptrEq x y)
