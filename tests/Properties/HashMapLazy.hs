@@ -499,7 +499,8 @@ tests =
         \(Fn2 (f :: A -> Maybe B -> B)) (kvs :: [(Key, A)]) ->
           -- M.fromListUpsert requires containers >= 0.8.1.
           let upsertM m (k, x) = M.alter (Just . f x) k m
-          in  toOrdMap (HM.fromListUpsert f kvs) === List.foldl' upsertM M.empty kvs
+          in  toOrdMap (HM.fromListUpsert f kvs)
+                === List.foldl' upsertM M.empty kvs
       , testProperty "valid" $
         \(Fn2 (f :: A -> Maybe B -> B)) (kvs :: [(Key, A)]) ->
           isValid (HM.fromListUpsert f kvs)

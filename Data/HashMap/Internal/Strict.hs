@@ -322,14 +322,23 @@ update :: Hashable k => (a -> Maybe a) -> k -> HashMap k a -> HashMap k a
 update f = alter (>>= f)
 {-# INLINABLE update #-}
 
--- | \(O(\log n)\) Update the value at a key or insert a value if the key is
+-- | \(O(\log n)\) Update the value at a key, or insert a value if the key is
 -- not in the map.
 --
+-- The function is applied to 'Nothing' if the key is absent, and to 'Just' the
+-- current value otherwise. Its result is the new value:
+--
 -- @
--- let inc = maybe 1 (+1)
--- upsert inc \'a\' (fromList [(\'a\',1),(\'c\',2)]) == fromList [(\'a\',2),(\'c\',2)]
--- upsert inc \'b\' (fromList [(\'a\',1),(\'c\',2)]) == fromList [(\'a\',1),(\'b\',1),(\'c\',2)]
+-- 'lookup' k ('upsert' f k m) = 'Just' (f ('lookup' k m))
 -- @
+--
+-- For example, to count an occurrence of a key:
+--
+-- >>> let m = fromList [('a',1),('b',5)]
+-- >>> upsert (maybe 1 (+ 1)) 'a' m
+-- fromList [('a',2),('b',5)]
+-- >>> upsert (maybe 1 (+ 1)) 'c' m
+-- fromList [('a',1),('b',5),('c',1)]
 --
 -- @since FIXME
 upsert :: Hashable k => (Maybe v -> v) -> k -> HashMap k v -> HashMap k v
@@ -780,24 +789,22 @@ fromListWithKey :: Hashable k => (k -> v -> v -> v) -> [(k, v)] -> HashMap k v
 fromListWithKey f = \ xs -> runST $ foldlST' (\ m (k, v) -> unsafeInsertWithKey f k v m) HM.empty xs
 {-# INLINE fromListWithKey #-}
 
--- | \(O(n \log n)\) Construct a map from a list of key\/value pairs with a
--- combining function.
---
--- The result is equivalent to performing an 'upsert' for every key\/value pair
--- in the list:
+-- | \(O(n \log n)\) Construct a map from a list of key\/value pairs, performing
+-- an 'upsert' for each pair, from left to right:
 --
 -- @
--- fromListUpsert f = foldl' (\\m (k, x) -> 'upsert' (f x) k m) empty
+-- 'fromListUpsert' f = foldl' (\\m (k, x) -> 'upsert' (f x) k m) empty
 -- @
+--
+-- Unlike with 'fromListWith', the values in the list and in the map can have
+-- different types.
 --
 -- === Examples
 --
 -- Group all values by their keys:
 --
--- > let xs = [('a', 1), ('b', 2), ('a', 3)]
--- > in fromListUpsert (\x -> maybe [x] (x:)) xs
--- >
--- > = fromList [('a', [3, 1]), ('b', [2])]
+-- >>> fromListUpsert (\x -> maybe [x] (x :)) [('a',1),('b',2),('a',3)]
+-- fromList [('a',[3,1]),('b',[2])]
 --
 -- Note that the lists in the resulting map contain elements in reverse order
 -- from their occurrences in the original list.
@@ -806,7 +813,10 @@ fromListWithKey f = \ xs -> runST $ foldlST' (\ m (k, v) -> unsafeInsertWithKey 
 fromListUpsert :: Hashable k => (a -> Maybe v -> v) -> [(k, a)] -> HashMap k v
 -- See Note [fromList arity] in Data.HashMap.Internal
 -- unsafeInsertWith forces @f x Nothing@ only if the key is absent.
-fromListUpsert f = \ xs -> runST $ foldlST' (\ m (k, x) -> unsafeInsertWith (\_ old -> f x (Just old)) k (f x Nothing) m) HM.empty xs
+fromListUpsert f = \ xs -> runST $ foldlST'
+    (\ m (k, x) ->
+        unsafeInsertWith (\_ old -> f x (Just old)) k (f x Nothing) m)
+    HM.empty xs
 {-# INLINE fromListUpsert #-}
 
 ------------------------------------------------------------------------
