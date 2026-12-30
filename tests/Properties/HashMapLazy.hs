@@ -213,7 +213,7 @@ tests =
 #if defined(STRICT)
       , testProperty "returns the original map if the value is unchanged" $
         \k (m :: HMKI) -> QC.ioProperty $ do
-          -- Not bang patterns: GHC may drop the one on m, as adjust forces m.
+          -- ptrEq doesn't evaluate its arguments.
           x <- evaluate m
           y <- evaluate (HM.adjust id k x)
           pure (ptrEq x y)
