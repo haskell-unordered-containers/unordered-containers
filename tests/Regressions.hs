@@ -603,6 +603,51 @@ issue612 = testGroup "issue612"
       assert $ isNothing mThunkInfo
 
 ------------------------------------------------------------------------
+-- Strict adjust without a change
+
+-- | The strict 'HMS.adjust' returns the original map if the key is absent or
+-- the value stays the same.
+adjustUnchanged :: TestTree
+adjustUnchanged = testGroup "Strict adjust returns the original map"
+    [ testGroup name
+        [ t "Empty, key absent" kA []
+        , t "Leaf, key present" kA [kA]
+        , t "Leaf, key absent" kA [k1]
+        , t "Leaf, key absent, same hash" kA [kB]
+        , t "Collision, key present" kA [kA, kB]
+        , t "Collision, key absent" kA [kB, kC]
+        , t "BitmapIndexed, key present" kA [kA, k1]
+        , t "BitmapIndexed, key absent" kA [k1, incKey k1]
+        , t "Full, key present" kA full
+        , t "Full, key present in a Collision" kA (kB : full)
+        ]
+    | (name, f) <- [("adjust", sAdjustKeep), ("alterF", sAlterFKeep)]
+    , let t :: String -> Key -> [Key] -> TestTree
+          t caseName k ks = testCase caseName $ do
+            m <- evaluate $ HMS.fromList (zip ks [0..])
+            m' <- evaluate $ f k m
+            assert $ HMI.ptrEq m m'
+    ]
+  where
+    (kA, kB, kC, _) = collisionAtHash 0
+    k1 = incKey kA
+    full = take 32 (iterate incKey kA)
+
+-- Polymorphic, so that GHC can't unbox and rebox the value.
+keep :: a -> a
+keep x = x
+{-# NOINLINE keep #-}
+
+sAdjustKeep :: Key -> HMS.HashMap Key Int -> HMS.HashMap Key Int
+sAdjustKeep = HMS.adjust keep
+{-# NOINLINE sAdjustKeep #-}
+
+-- The shape of the function makes the "alterFadjust" rule fire.
+sAlterFKeep :: Key -> HMS.HashMap Key Int -> HMS.HashMap Key Int
+sAlterFKeep k m = runIdentity $ HMS.alterF (Identity . fmap keep) k m
+{-# NOINLINE sAlterFKeep #-}
+
+------------------------------------------------------------------------
 -- * Test list
 
 tests :: TestTree
@@ -633,4 +678,5 @@ tests = testGroup "Regression tests"
     , issue613
     , collisionLeaves
     , issue612
+    , adjustUnchanged
     ]

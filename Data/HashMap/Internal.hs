@@ -1293,37 +1293,37 @@ adjust f k m = adjust# (\v -> (# f v #)) k m
 
 -- | Much like 'adjust', but not inherently leaky.
 adjust# :: Hashable k => (v -> (# v #)) -> k -> HashMap k v -> HashMap k v
-adjust# f k0 m0 = go h0 k0 0 m0
+adjust# f0 k0 m0 = go f0 h0 k0 0 m0
   where
     h0 = hash k0
-    go !_ !_ !_ Empty = Empty
-    go h k _ t@(Leaf hy (L ky y))
+    go _ !_ !_ !_ Empty = Empty
+    go f h k _ t@(Leaf hy (L ky y))
         | hy == h && ky == k = case f y of
             (# y' #) | ptrEq y y' -> t
                      | otherwise -> Leaf h (L k y')
         | otherwise          = t
-    go h k s t@(BitmapIndexed b ary)
+    go f h k s t@(BitmapIndexed b ary)
         | b .&. m == 0 = t
         | otherwise =
           case A.index# ary i of
             (# !st #) ->
-              let !st' = go h k (nextShift s) st
+              let !st' = go f h k (nextShift s) st
                   ary' = A.update ary i st'
               in if ptrEq st st'
                 then t
                 else BitmapIndexed b ary'
       where m = mask h s
             i = sparseIndex b m
-    go h k s t@(Full ary) =
+    go f h k s t@(Full ary) =
         case A.index# ary i of
           (# !st #) ->
-            let !st' = go h k (nextShift s) st
+            let !st' = go f h k (nextShift s) st
                 ary' = updateFullArray ary i st'
             in if ptrEq st st'
               then t
               else Full ary'
       where i = index h s
-    go h k _ t@(Collision hy v)
+    go f h k _ t@(Collision hy v)
         | h == hy   = let !v' = updateWith# f k v
                       in if A.unsafeSameArray v v'
                          then t
