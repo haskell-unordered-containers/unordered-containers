@@ -284,7 +284,6 @@ unsafeInsertWithKey f k0 v0 m0 = go h0 k0 v0 0 m0
 -- | \(O(\log n)\) Adjust the value tied to a given key in this map only
 -- if it is present. Otherwise, leave the map alone.
 adjust :: Hashable k => (v -> v) -> k -> HashMap k v -> HashMap k v
--- adjust# never inserts a new key, so it's enough to force the result of f.
 adjust f = \ k m -> HM.adjust# (\v -> case f v of !v' -> (# v' #)) k m
 {-# INLINE adjust #-}
 
