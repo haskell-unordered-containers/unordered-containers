@@ -320,6 +320,9 @@ isSubsetOf s1 s2 = H.isSubmapOfBy (\_ _ -> True) (asMap s1) (asMap s2)
 -- To obtain good performance, the smaller set must be presented as
 -- the first argument.
 --
+-- If an element occurs in both sets, the result contains the one from the
+-- first set.
+--
 -- >>> union (fromList [1,2]) (fromList [2,3])
 -- fromList [1,2,3]
 union :: Eq a => HashSet a -> HashSet a -> HashSet a
@@ -414,6 +417,9 @@ difference (HashSet a) (HashSet b) = HashSet (H.difference a b)
 
 -- | \(O(n \log m)\) Intersection of two sets. Return elements present in both
 -- the first set and the second.
+--
+-- If an element occurs in both sets, the result contains the one from the
+-- first set.
 --
 -- >>> HashSet.intersection (HashSet.fromList [1,2,3]) (HashSet.fromList [2,3,4])
 -- fromList [2,3]

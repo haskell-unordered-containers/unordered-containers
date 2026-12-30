@@ -133,6 +133,7 @@ module Data.HashMap.Internal
     , updateFullArray
     , updateFullArrayM
     , updateFullArrayWith'
+    , updateOrSnocKeepingKey
     , updateOrConcatWithKey
     , filterMapAux
     , equalKeys
@@ -678,7 +679,7 @@ lookup k m = case lookup# k m of
 {-# INLINE lookup #-}
 
 lookup# :: Hashable k => k -> HashMap k v -> (# (# #) | v #)
-lookup# k m = lookupCont (\_ -> (# (# #) | #)) (\v _i -> (# | v #)) (hash k) k 0 m
+lookup# k m = lookupCont (\_ -> (# (# #) | #)) (\_ v _i -> (# | v #)) (hash k) k 0 m
 {-# INLINABLE lookup# #-}
 
 -- | lookup' is a version of lookup that takes the hash separately.
@@ -730,7 +731,7 @@ lookupRecordCollision h k m = case lookupRecordCollision# h k m of
 -- into lookupCont because inlining takes care of that.
 lookupRecordCollision# :: Eq k => Hash -> k -> HashMap k v -> (# (# #) | (# v, Int# #) #)
 lookupRecordCollision# h k m =
-    lookupCont (\_ -> (# (# #) | #)) (\v (I# i) -> (# | (# v, i #) #)) h k 0 m
+    lookupCont (\_ -> (# (# #) | #)) (\_ v (I# i) -> (# | (# v, i #) #)) h k 0 m
 -- INLINABLE to specialize to the Eq instance.
 {-# INLINABLE lookupRecordCollision# #-}
 
@@ -750,7 +751,9 @@ lookupCont ::
 #endif
      Eq k
   => ((# #) -> r)    -- Absent continuation
-  -> (v -> Int -> r) -- Present continuation
+  -> (k -> v -> Int -> r)
+     -- Present continuation. The key is the one stored in the map. Don't write
+     -- it to a collision array: See Note [Collision loops and the key].
   -> Hash -- The hash of the key
   -> k
   -> Shift
@@ -760,7 +763,7 @@ lookupCont absent present !h0 !k0 !s0 m0 = lookupCont_ h0 k0 s0 m0
     lookupCont_ :: Eq k => Hash -> k -> Shift -> HashMap k v -> r
     lookupCont_ !_ !_ !_ Empty = absent (# #)
     lookupCont_ h k _ (Leaf hx (L kx x))
-        | h == hx && k == kx = present x (-1)
+        | h == hx && k == kx = present kx x (-1)
         | otherwise          = absent (# #)
     lookupCont_ h k s (BitmapIndexed b v)
         | b .&. m == 0 = absent (# #)
@@ -828,34 +831,14 @@ infixl 9 !
 --
 -- @since 0.2.21
 lookupKey :: Hashable k => k -> HashMap k v -> Maybe k
-lookupKey k = \m -> fromMaybe# (lookupKeyInSubtree# 0 (hash k) k m)
-  where
-    fromMaybe# (# (##) | #) = Nothing
-    fromMaybe# (# | a #) = Just a
+lookupKey k = \m -> case lookupKey# k m of
+  (# (# #) | #) -> Nothing
+  (# | kx #) -> Just kx
 {-# INLINE lookupKey #-}
 
-lookupKeyInSubtree# :: Eq k => Shift -> Hash -> k -> HashMap k v -> (# (##) | k #)
-lookupKeyInSubtree# !s !hx !kx = \case
-  Empty -> (# (##) | #)
-  Leaf hy (L ky _)
-    | hx == hy && kx == ky -> (# | ky #)
-    | otherwise -> (# (##) | #)
-  BitmapIndexed b ary
-    | m .&. b == 0 -> (# (##) | #)
-    | otherwise -> case A.index# ary i of
-        (# st #) -> lookupKeyInSubtree# (nextShift s) hx kx st
-    where
-      m = mask hx s
-      i = sparseIndex b m
-  Full ary -> case A.index# ary (index hx s) of
-    (# st #) -> lookupKeyInSubtree# (nextShift s) hx kx st
-  Collision hy ary
-    | hx == hy
-    , Just i <- indexOf kx ary
-    , (# L ky _ #) <- A.index# ary i
-    -> (# | ky #)
-    | otherwise -> (# (##) | #)
-{-# INLINABLE lookupKeyInSubtree# #-}
+lookupKey# :: Hashable k => k -> HashMap k v -> (# (# #) | k #)
+lookupKey# k m = lookupCont (\_ -> (# (# #) | #)) (\kx _v _i -> (# | kx #)) (hash k) k 0 m
+{-# INLINABLE lookupKey# #-}
 
 -- | Create a 'Collision' value with two 'Leaf' values.
 collision :: Hash -> Leaf k v -> Leaf k v -> HashMap k v
@@ -1576,7 +1559,7 @@ isSubmapOfBy comp !m1 !m2 = go 0 m1 m2
     go _ _ Empty = False
 
     -- If the first map contains only one entry, lookup the key in the second map.
-    go s (Leaf h1 (L k1 v1)) t2 = lookupCont (\_ -> False) (\v2 _ -> comp v1 v2) h1 k1 s t2
+    go s (Leaf h1 (L k1 v1)) t2 = lookupCont (\_ -> False) (\_ v2 _ -> comp v1 v2) h1 k1 s t2
 
     -- In this case, we need to check that for each x in ls1, there is a y in
     -- ls2 such that x `comp` y. This is the worst case complexity-wise since it
@@ -1649,7 +1632,7 @@ submapBitmapIndexed comp !b1 !ary1 !b2 !ary2 = subsetBitmaps && go 0 0 (b1Orb2 .
 -- * Combine
 
 -- | \(O(n+m)\) The union of two maps. If a key occurs in both maps, the
--- mapping from the first will be the mapping in the result.
+-- mapping from the first, including its key, will be the mapping in the result.
 --
 -- ==== __Examples__
 --
@@ -1662,6 +1645,8 @@ union = unionWith const
 -- | \(O(n+m)\) The union of two maps.  If a key occurs in both maps,
 -- the provided function (first argument) will be used to compute the
 -- result.
+--
+-- If a key occurs in both maps, it is taken from the first map.
 unionWith :: Eq k => (v -> v -> v) -> HashMap k v -> HashMap k v
           -> HashMap k v
 unionWith f = unionWithKey (const f)
@@ -1670,6 +1655,9 @@ unionWith f = unionWithKey (const f)
 -- | \(O(n+m)\) The union of two maps.  If a key occurs in both maps,
 -- the provided function (first argument) will be used to compute the
 -- result.
+--
+-- If a key occurs in both maps, it is taken from the first map, both for the
+-- function and for the result.
 unionWithKey :: Eq k => (k -> v -> v -> v) -> HashMap k v -> HashMap k v
           -> HashMap k v
 unionWithKey f = go 0
@@ -1687,7 +1675,7 @@ unionWithKey f = go 0
         | h1 == h2  = Collision h1 (updateOrSnocWithKey (\k a b -> (# f k a b #)) k1 v1 ls2)
         | otherwise = goDifferentHash s h1 h2 t1 t2
     go s t1@(Collision h1 ls1) t2@(Leaf h2 (L k2 v2))
-        | h1 == h2  = Collision h1 (updateOrSnocWithKey (\k a b -> (# f k b a #)) k2 v2 ls1)
+        | h1 == h2  = Collision h1 (updateOrSnocKeepingKey (\k a b -> (# f k a b #)) k2 v2 ls1)
         | otherwise = goDifferentHash s h1 h2 t1 t2
     go s t1@(Collision h1 ls1) t2@(Collision h2 ls2)
         | h1 == h2  = Collision h1 (updateOrConcatWithKey (\k a b -> (# f k a b #)) ls1 ls2)
@@ -1888,7 +1876,7 @@ difference = go_difference 0
   where
     go_difference !_s Empty _ = Empty
     go_difference s t1@(Leaf h1 (L k1 _)) t2
-      = lookupCont (\_ -> t1) (\_ _ -> Empty) h1 k1 s t2
+      = lookupCont (\_ -> t1) (\_ _ _ -> Empty) h1 k1 s t2
     go_difference _ t1 Empty = t1
     go_difference s t1 (Leaf h2 (L k2 _)) = deleteFromSubtree s h2 k2 t1
 
@@ -2009,6 +1997,8 @@ differenceCollisions !h1 !ary1 t1 !h2 !ary2
 -- encountered, the combining function is applied to the values of these keys.
 -- If it returns 'Nothing', the element is discarded (proper set difference). If
 -- it returns (@'Just' y@), the element is updated with a new value @y@.
+--
+-- The keys in the result come from the first map.
 differenceWith :: Hashable k => (v -> w -> Maybe v) -> HashMap k v -> HashMap k w -> HashMap k v
 differenceWith f = differenceWithKey (const f)
 {-# INLINE differenceWith #-}
@@ -2017,6 +2007,9 @@ differenceWith f = differenceWithKey (const f)
 -- encountered, the combining function is applied to the values of these keys.
 -- If it returns 'Nothing', the element is discarded (proper set difference). If
 -- it returns (@'Just' y@), the element is updated with a new value @y@.
+--
+-- The keys in the result and those passed to the function come from the first
+-- map.
 --
 -- @since 0.2.21
 differenceWithKey :: Eq k => (k -> v -> w -> Maybe v) -> HashMap k v -> HashMap k w -> HashMap k v
@@ -2027,13 +2020,13 @@ differenceWithKey f = go_differenceWithKey 0
     go_differenceWithKey s a@(Leaf hA (L kA vA)) b
       = lookupCont
           (\_ -> a)
-          (\vB _ -> case f kA vA vB of
+          (\_ vB _ -> case f kA vA vB of
               Nothing -> Empty
               Just v | v `ptrEq` vA -> a
                      | otherwise -> Leaf hA (L kA v))
           hA kA s b
     go_differenceWithKey _s a@(Collision hA aryA) (Leaf hB (L kB vB))
-      | hA == hB = updateCollision (\vA -> f kB vA vB) hA kB aryA a
+      | hA == hB = updateCollision (\kA vA -> f kA vA vB) hA kB aryA a
       | otherwise = a
     go_differenceWithKey s a@(BitmapIndexed bA aryA) b@(Leaf hB _)
       | bA .&. m == 0 = a
@@ -2149,27 +2142,29 @@ differenceWithKey f = go_differenceWithKey 0
             n -> bitmapIndexedOrFull bResult <$> (A.unsafeFreeze =<< A.shrink mary n)
 {-# INLINE differenceWithKey #-}
 
--- | 'update', specialized to 'Collision' nodes.
+-- | 'update', specialized to 'Collision' nodes. The stored key is kept
+-- and passed to the update function.
 updateCollision
   :: Eq k
-  => (v -> Maybe v)
+  => (k -> v -> Maybe v)
   -> Hash
   -> k
   -> Array (Leaf k v)
   -> HashMap k v
   -- ^ The original Collision node which will be re-used if the array is unchanged.
   -> HashMap k v
--- See Note [Collision loops and the key] for the bang on k.
 updateCollision f !h !k !ary orig =
   lookupInArrayCont
     (\_ -> orig)
-    (\v i -> case f v of
-        Nothing | A.length ary == 2
-                , (# l #) <- A.index# ary (otherOfOneOrZero i)
-                -> Leaf h l
-                | otherwise -> Collision h (A.delete ary i)
-        Just v' | v' `ptrEq` v -> orig
-                | otherwise -> Collision h (A.update ary i (L k v')))
+    (\_ v i -> case A.index# ary i of
+        -- See Note [Collision loops and the key] for re-reading the key.
+        (# L kx _ #) -> case f kx v of
+          Nothing | A.length ary == 2
+                  , (# l #) <- A.index# ary (otherOfOneOrZero i)
+                  -> Leaf h l
+                  | otherwise -> Collision h (A.delete ary i)
+          Just v' | v' `ptrEq` v -> orig
+                  | otherwise -> Collision h (A.update ary i $ L kx v'))
     k ary
 {-# INLINABLE updateCollision #-}
 
@@ -2183,7 +2178,7 @@ differenceWithKey_Collisions f !hA !aryA !tA !hB !aryB
       let f' l@(L kA vA) =
            lookupInArrayCont
              (\_ -> Just l)
-             (\vB _ -> L kA <$> f kA vA vB)
+             (\_ vB _ -> L kA <$> f kA vA vB)
              kA aryB
           ary = A.mapMaybe f' aryA
       in case A.length ary of
@@ -2196,6 +2191,8 @@ differenceWithKey_Collisions f !hA !aryA !tA !hB !aryB
 
 -- | \(O(n \log m)\) Intersection of two maps. Return elements of the first
 -- map for keys existing in the second.
+--
+-- The keys in the result come from the first map.
 intersection :: Eq k => HashMap k v -> HashMap k w -> HashMap k v
 intersection = Exts.inline intersectionWith const
 {-# INLINABLE intersection #-}
@@ -2203,6 +2200,8 @@ intersection = Exts.inline intersectionWith const
 -- | \(O(n \log m)\) Intersection of two maps. If a key occurs in both maps
 -- the provided function is used to combine the values from the two
 -- maps.
+--
+-- The keys in the result come from the first map.
 intersectionWith :: Eq k => (v1 -> v2 -> v3) -> HashMap k v1 -> HashMap k v2 -> HashMap k v3
 intersectionWith f = Exts.inline intersectionWithKey $ const f
 {-# INLINABLE intersectionWith #-}
@@ -2210,6 +2209,9 @@ intersectionWith f = Exts.inline intersectionWithKey $ const f
 -- | \(O(n \log m)\) Intersection of two maps. If a key occurs in both maps
 -- the provided function is used to combine the values from the two
 -- maps.
+--
+-- The keys in the result and those passed to the function come from the first
+-- map.
 intersectionWithKey :: Eq k => (k -> v1 -> v2 -> v3) -> HashMap k v1 -> HashMap k v2 -> HashMap k v3
 intersectionWithKey f = intersectionWithKey# $ \k v1 v2 -> (# f k v1 v2 #)
 {-# INLINABLE intersectionWithKey #-}
@@ -2224,12 +2226,12 @@ intersectionWithKey# f = go 0
     go s (Leaf h1 (L k1 v1)) t2 =
       lookupCont
         (\_ -> Empty)
-        (\v _ -> case f k1 v1 v of (# v' #) -> Leaf h1 $ L k1 v')
+        (\_ v2 _ -> case f k1 v1 v2 of (# v #) -> Leaf h1 $ L k1 v)
         h1 k1 s t2
     go s t1 (Leaf h2 (L k2 v2)) =
       lookupCont
         (\_ -> Empty)
-        (\v _ -> case f k2 v v2 of (# v' #) -> Leaf h2 $ L k2 v')
+        (\k1 v1 _ -> case f k1 v1 v2 of (# v #) -> Leaf h2 $ L k1 v)
         h2 k2 s t1
     -- collision vs. collision
     go _ (Collision h1 ls1) (Collision h2 ls2) = intersectionCollisions f h1 h2 ls1 ls2
@@ -2385,7 +2387,7 @@ disjoint = disjointSubtrees 0
 disjointSubtrees :: Eq k => Shift -> HashMap k a -> HashMap k b -> Bool
 disjointSubtrees !_s Empty _b = True
 disjointSubtrees s (Leaf hA (L kA _)) b =
-  lookupCont (\_ -> True) (\_ _ -> False) hA kA s b
+  lookupCont (\_ -> True) (\_ _ _ -> False) hA kA s b
 disjointSubtrees s (BitmapIndexed bmA aryA) (BitmapIndexed bmB aryB) =
   -- We could do a pointer equality check here but it's probably not worth it
   -- since it would save only O(1) extra work:
@@ -2424,7 +2426,7 @@ disjointSubtrees _ (Collision hA aryA) (Collision hB aryB) =
   disjointCollisions hA aryA hB aryB
 disjointSubtrees _s _a Empty = True
 disjointSubtrees s a (Leaf hB (L kB _)) =
-  lookupCont (\_ -> True) (\_ _ -> False) hB kB s a
+  lookupCont (\_ -> True) (\_ _ _ -> False) hB kB s a
 disjointSubtrees s a b@Collision{} = disjointSubtrees s b a
 {-# INLINABLE disjointSubtrees #-}
 
@@ -2451,7 +2453,7 @@ disjointCollisions !hA !aryA !hB !aryB
   | hA == hB = A.all predicate aryA
   | otherwise = True
   where
-    predicate (L kA _) = lookupInArrayCont (\_ -> True) (\_ _ -> False) kA aryB
+    predicate (L kA _) = lookupInArrayCont (\_ -> True) (\_ _ _ -> False) kA aryB
 {-# INLINABLE disjointCollisions #-}
 
 ------------------------------------------------------------------------
@@ -2788,14 +2790,15 @@ fromListWithKey f = \ xs -> runST $ foldlST' (\ m (k, v) -> unsafeInsertWithKey 
 -- Array operations
 
 -- | \(O(n)\) Look up the value associated with the given key in an
--- array.
+-- array. The present continuation also receives the stored key, which it
+-- shouldn't write to an array: See Note [Collision loops and the key].
 lookupInArrayCont ::
 #if defined(__GLASGOW_HASKELL__)
   forall rep (r :: TYPE rep) k v.
 #else
   forall r k v.
 #endif
-  Eq k => ((# #) -> r) -> (v -> Int -> r) -> k -> Array (Leaf k v) -> r
+  Eq k => ((# #) -> r) -> (k -> v -> Int -> r) -> k -> Array (Leaf k v) -> r
 lookupInArrayCont absent present k0 ary0 =
     lookupInArrayCont_ k0 ary0 0 (A.length ary0)
   where
@@ -2804,7 +2807,7 @@ lookupInArrayCont absent present k0 ary0 =
         | i >= n    = absent (# #)
         | otherwise = case A.index# ary i of
             (# L kx v #)
-                | k == kx   -> present v i
+                | k == kx   -> present kx v i
                 | otherwise -> lookupInArrayCont_ k ary (i+1) n
 {-# INLINE lookupInArrayCont #-}
 
@@ -2839,6 +2842,10 @@ parameter, and GHC doesn't track that such a parameter is evaluated, as the
 strict field of L requires. See
 https://gitlab.haskell.org/ghc/ghc/-/issues/27507. Forcing the leaf at the
 write with ($!) doesn't prevent this.
+
+To write the stored key instead of the one they searched for,
+updateOrSnocKeepingKey and updateCollision read it from the array again, once
+the position is known. The key found by the loop would be such a parameter.
 
 The "Collision leaves are not thunks" tests in tests/Regressions.hs check
 the result.
@@ -2878,6 +2885,21 @@ updateOrSnocWithKey f !k v !ary = go 0 (A.length ary)
                              | otherwise -> go (i+1) n
 {-# INLINABLE updateOrSnocWithKey #-}
 
+-- | Like 'updateOrSnocWithKey', but if the key is already in the array, that
+-- key is kept and passed to the combining function. The function's value
+-- arguments are the old and the new value, in this order.
+updateOrSnocKeepingKey :: Eq k => (k -> v -> v -> (# v #)) -> k -> v -> Array (Leaf k v)
+                       -> Array (Leaf k v)
+updateOrSnocKeepingKey f !k v !ary =
+  lookupInArrayCont
+    (\_ -> A.snoc ary $ L k v)
+    (\_ y i -> case A.index# ary i of
+        -- See Note [Collision loops and the key] for re-reading the key.
+        (# L kx _ #) -> case f kx y v of
+          (# v' #) -> A.update ary i $ L kx v')
+    k ary
+{-# INLINABLE updateOrSnocKeepingKey #-}
+
 updateOrConcatWithKey :: Eq k => (k -> v -> v -> (# v #)) -> Array (Leaf k v) -> Array (Leaf k v) -> Array (Leaf k v)
 updateOrConcatWithKey f ary1 ary2 = A.run $ do
     -- TODO: instead of mapping and then folding, should we traverse?
@@ -2914,7 +2936,7 @@ updateOrConcatWithKey f ary1 ary2 = A.run $ do
 subsetArray :: Eq k => (v1 -> v2 -> Bool) -> Array (Leaf k v1) -> Array (Leaf k v2) -> Bool
 subsetArray cmpV ary1 ary2 = A.length ary1 <= A.length ary2 && A.all inAry2 ary1
   where
-    inAry2 (L k1 v1) = lookupInArrayCont (\_ -> False) (\v2 _ -> cmpV v1 v2) k1 ary2
+    inAry2 (L k1 v1) = lookupInArrayCont (\_ -> False) (\_ v2 _ -> cmpV v1 v2) k1 ary2
     {-# INLINE inAry2 #-}
 
 ------------------------------------------------------------------------
