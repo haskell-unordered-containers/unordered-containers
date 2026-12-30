@@ -337,7 +337,6 @@ update f = alter (>>= f)
 --
 -- @since FIXME
 upsert :: Hashable k => (Maybe v -> v) -> k -> HashMap k v -> HashMap k v
--- insertWith forces @f Nothing@ only if the key is absent.
 upsert f = \ k m -> insertWith (\_ old -> f (Just old)) k (f Nothing) m
 {-# INLINE upsert #-}
 
@@ -804,7 +803,6 @@ fromListWithKey f = \ xs -> runST $ foldlST' (\ m (k, v) -> unsafeInsertWithKey 
 -- @since FIXME
 fromListUpsert :: Hashable k => (a -> Maybe v -> v) -> [(k, a)] -> HashMap k v
 -- See Note [fromList arity] in Data.HashMap.Internal
--- unsafeInsertWith forces @f x Nothing@ only if the key is absent.
 fromListUpsert f = \ xs -> runST $ foldlST'
     (\ m (k, x) ->
         unsafeInsertWith (\_ old -> f x (Just old)) k (f x Nothing) m)
