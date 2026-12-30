@@ -445,7 +445,7 @@ disjoint (HashSet a) (HashSet b) = H.disjoint a b
 -- is evaluated before before using the result in the next
 -- application.  This function is strict in the starting value.
 foldl' :: (a -> b -> a) -> a -> HashSet b -> a
-foldl' f z0 = H.foldlWithKey' g z0 . asMap
+foldl' f = \ z0 -> H.foldlWithKey' g z0 . asMap
   where g z k _ = f z k
 {-# INLINE foldl' #-}
 
@@ -455,7 +455,7 @@ foldl' f z0 = H.foldlWithKey' g z0 . asMap
 -- is evaluated before before using the result in the next
 -- application. This function is strict in the starting value.
 foldr' :: (b -> a -> a) -> a -> HashSet b -> a
-foldr' f z0 = H.foldrWithKey' g z0 . asMap
+foldr' f = \ z0 -> H.foldrWithKey' g z0 . asMap
   where g k _ z = f k z
 {-# INLINE foldr' #-}
 
@@ -463,7 +463,7 @@ foldr' f z0 = H.foldrWithKey' g z0 . asMap
 -- elements, using the given starting value (typically the
 -- right-identity of the operator).
 foldr :: (b -> a -> a) -> a -> HashSet b -> a
-foldr f z0 = foldrWithKey g z0 . asMap
+foldr f = \ z0 -> foldrWithKey g z0 . asMap
   where g k _ z = f k z
 {-# INLINE foldr #-}
 
@@ -471,7 +471,7 @@ foldr f z0 = foldrWithKey g z0 . asMap
 -- elements, using the given starting value (typically the
 -- left-identity of the operator).
 foldl :: (a -> b -> a) -> a -> HashSet b -> a
-foldl f z0 = foldlWithKey g z0 . asMap
+foldl f = \ z0 -> foldlWithKey g z0 . asMap
   where g z k _ = f z k
 {-# INLINE foldl #-}
 
