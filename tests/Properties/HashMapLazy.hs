@@ -1,4 +1,3 @@
-{-# LANGUAGE BangPatterns              #-}
 {-# LANGUAGE CPP                       #-}
 {-# LANGUAGE NoMonomorphismRestriction #-}
 {-# LANGUAGE PatternSynonyms           #-}
@@ -40,6 +39,7 @@ import qualified Data.List       as List
 import qualified Test.QuickCheck as QC
 
 #if defined(STRICT)
+import           Control.Exception     (evaluate)
 import           Data.HashMap.Internal (ptrEq)
 import           Data.HashMap.Strict   (HashMap)
 import qualified Data.HashMap.Strict as HM
@@ -212,7 +212,11 @@ tests =
         \(Fn f) k (x :: HMKI) -> isValid (HM.adjust f k x)
 #if defined(STRICT)
       , testProperty "returns the original map if the value is unchanged" $
-        \k (!x :: HMKI) -> let !y = HM.adjust id k x in ptrEq x y
+        \k (m :: HMKI) -> QC.ioProperty $ do
+          -- Not bang patterns: GHC may drop the one on m, as adjust forces m.
+          x <- evaluate m
+          y <- evaluate (HM.adjust id k x)
+          pure (ptrEq x y)
 #endif
       ]
     , testGroup "update" 
