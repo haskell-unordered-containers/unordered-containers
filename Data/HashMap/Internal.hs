@@ -1343,14 +1343,9 @@ update f = alter (>>= f)
 -- | \(O(\log n)\) Update the value at a key, or insert a value if the key is
 -- not in the map.
 --
--- The function is applied to 'Nothing' if the key is absent, and to 'Just' the
--- current value otherwise. Its result is the new value:
---
 -- @
 -- 'lookup' k ('upsert' f k m) = 'Just' (f ('lookup' k m))
 -- @
---
--- For example, to count an occurrence of a key:
 --
 -- >>> let m = fromList [('a',1),('b',5)]
 -- >>> upsert (maybe 1 (+ 1)) 'a' m
@@ -2827,9 +2822,6 @@ fromListWithKey f = \ xs -> runST $ foldlST' (\ m (k, v) -> unsafeInsertWithKey 
 --
 -- >>> fromListUpsert (\x -> maybe [x] (x :)) [('a',1),('b',2),('a',3)]
 -- fromList [('a',[3,1]),('b',[2])]
---
--- Note that the lists in the resulting map contain elements in reverse order
--- from their occurrences in the original list.
 --
 -- @since FIXME
 fromListUpsert :: Hashable k => (a -> Maybe v -> v) -> [(k, a)] -> HashMap k v
