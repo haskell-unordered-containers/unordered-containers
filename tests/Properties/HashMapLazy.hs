@@ -216,6 +216,14 @@ tests =
       , testProperty "valid" $
         \(Fn f) k (x :: HMKI) -> isValid (HM.update f k x)
       ]
+    , testGroup "upsert"
+      [ testProperty "model" $
+        \(Fn f) k (x :: HMKI) ->
+          -- M.upsert requires containers >= 0.8.1.
+          toOrdMap (HM.upsert f k x) === M.alter (Just . f) k (toOrdMap x)
+      , testProperty "valid" $
+        \(Fn f) k (x :: HMKI) -> isValid (HM.upsert f k x)
+      ]
     , testGroup "alter"
       [ testProperty "model" $
         \(Fn f) k (x :: HMKI) ->
@@ -485,6 +493,16 @@ tests =
           in  toOrdMap (HM.fromListWithKey combine kvsM) === M.fromListWithKey combine kvsM
       , testProperty "valid" $
         \(Fn3 f) (kvs :: [(Key, A)]) -> isValid (HM.fromListWithKey f kvs)
+      ]
+    , testGroup "fromListUpsert"
+      [ testProperty "model" $
+        \(Fn2 (f :: A -> Maybe B -> B)) (kvs :: [(Key, A)]) ->
+          -- M.fromListUpsert requires containers >= 0.8.1.
+          let upsertM m (k, x) = M.alter (Just . f x) k m
+          in  toOrdMap (HM.fromListUpsert f kvs) === List.foldl' upsertM M.empty kvs
+      , testProperty "valid" $
+        \(Fn2 (f :: A -> Maybe B -> B)) (kvs :: [(Key, A)]) ->
+          isValid (HM.fromListUpsert f kvs)
       ]
     , testProperty "toList" $
       \(m :: HMKI) -> List.sort (HM.toList m) === List.sort (M.toList (toOrdMap m))

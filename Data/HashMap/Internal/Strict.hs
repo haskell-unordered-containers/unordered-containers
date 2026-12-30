@@ -68,6 +68,7 @@ module Data.HashMap.Internal.Strict
     , HM.delete
     , adjust
     , update
+    , upsert
     , alter
     , alterF
     , HM.isSubmapOf
@@ -124,6 +125,7 @@ module Data.HashMap.Internal.Strict
     , fromList
     , fromListWith
     , fromListWithKey
+    , fromListUpsert
     ) where
 
 import Control.Applicative   (Const (..))
@@ -319,6 +321,21 @@ adjust f k0 m0 = go h0 k0 0 m0
 update :: Hashable k => (a -> Maybe a) -> k -> HashMap k a -> HashMap k a
 update f = alter (>>= f)
 {-# INLINABLE update #-}
+
+-- | \(O(\log n)\) Update the value at a key or insert a value if the key is
+-- not in the map.
+--
+-- @
+-- let inc = maybe 1 (+1)
+-- upsert inc \'a\' (fromList [(\'a\',1),(\'c\',2)]) == fromList [(\'a\',2),(\'c\',2)]
+-- upsert inc \'b\' (fromList [(\'a\',1),(\'c\',2)]) == fromList [(\'a\',1),(\'b\',1),(\'c\',2)]
+-- @
+--
+-- @since FIXME
+upsert :: Hashable k => (Maybe v -> v) -> k -> HashMap k v -> HashMap k v
+-- insertWith forces @f Nothing@ only if the key is absent.
+upsert f k m = insertWith (\_ old -> f (Just old)) k (f Nothing) m
+{-# INLINE upsert #-}
 
 -- | \(O(\log n)\)  The expression @('alter' f k map)@ alters the value @x@ at @k@, or
 -- absence thereof.
@@ -762,6 +779,35 @@ fromListWithKey :: Hashable k => (k -> v -> v -> v) -> [(k, v)] -> HashMap k v
 -- See Note [fromList arity] in Data.HashMap.Internal
 fromListWithKey f = \ xs -> runST $ foldlST' (\ m (k, v) -> unsafeInsertWithKey f k v m) HM.empty xs
 {-# INLINE fromListWithKey #-}
+
+-- | \(O(n \log n)\) Construct a map from a list of key\/value pairs with a
+-- combining function.
+--
+-- The result is equivalent to performing an 'upsert' for every key\/value pair
+-- in the list:
+--
+-- @
+-- fromListUpsert f = foldl' (\\m (k, x) -> 'upsert' (f x) k m) empty
+-- @
+--
+-- === Examples
+--
+-- Group all values by their keys:
+--
+-- > let xs = [('a', 1), ('b', 2), ('a', 3)]
+-- > in fromListUpsert (\x -> maybe [x] (x:)) xs
+-- >
+-- > = fromList [('a', [3, 1]), ('b', [2])]
+--
+-- Note that the lists in the resulting map contain elements in reverse order
+-- from their occurrences in the original list.
+--
+-- @since FIXME
+fromListUpsert :: Hashable k => (a -> Maybe v -> v) -> [(k, a)] -> HashMap k v
+-- See Note [fromList arity] in Data.HashMap.Internal
+-- unsafeInsertWith forces @f x Nothing@ only if the key is absent.
+fromListUpsert f = \ xs -> runST $ foldlST' (\ m (k, x) -> unsafeInsertWith (\_ old -> f x (Just old)) k (f x Nothing) m) HM.empty xs
+{-# INLINE fromListUpsert #-}
 
 ------------------------------------------------------------------------
 -- Array operations
