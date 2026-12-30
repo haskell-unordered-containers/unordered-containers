@@ -334,7 +334,7 @@ update f = alter (>>= f)
 -- @since FIXME
 upsert :: Hashable k => (Maybe v -> v) -> k -> HashMap k v -> HashMap k v
 -- insertWith forces @f Nothing@ only if the key is absent.
-upsert f k m = insertWith (\_ old -> f (Just old)) k (f Nothing) m
+upsert f = \ k m -> insertWith (\_ old -> f (Just old)) k (f Nothing) m
 {-# INLINE upsert #-}
 
 -- | \(O(\log n)\)  The expression @('alter' f k map)@ alters the value @x@ at @k@, or

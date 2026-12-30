@@ -1351,7 +1351,7 @@ update f = alter (>>= f)
 --
 -- @since FIXME
 upsert :: Hashable k => (Maybe v -> v) -> k -> HashMap k v -> HashMap k v
-upsert f k m = insertModifying (f Nothing) (\old -> (# f (Just old) #)) k m
+upsert f = \ k m -> insertModifying (f Nothing) (\old -> (# f (Just old) #)) k m
 {-# INLINE upsert #-}
 
 -- | \(O(\log n)\)  The expression @('alter' f k map)@ alters the value @x@ at @k@, or
