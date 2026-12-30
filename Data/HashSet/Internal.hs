@@ -167,6 +167,7 @@ instance Ord1 HashSet where
 -- type, use 'member', which is \(O(\log n)\).
 instance Foldable.Foldable HashSet where
     foldMap f = foldMapWithKey (\a _ -> f a) . asMap
+    {-# INLINE foldMap #-}
     foldr = foldr
     {-# INLINE foldr #-}
     foldl = foldl
