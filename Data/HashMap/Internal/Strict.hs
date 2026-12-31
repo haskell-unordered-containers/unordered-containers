@@ -246,23 +246,36 @@ unsafeInsertWith f k0 v0 m0 = unsafeInsertWithKey (const f) k0 v0 m0
 {-# INLINE unsafeInsertWith #-}
 
 -- | Like 'unsafeInsertWith', but the combining function also takes the key.
-unsafeInsertWithKey :: forall k v s. Hashable k => (k -> v -> v -> v) -> k -> v -> HashMap k v
+unsafeInsertWithKey :: Hashable k => (k -> v -> v -> v) -> k -> v -> HashMap k v
                     -> ST s (HashMap k v)
-unsafeInsertWithKey f k0 v0 m0 = go h0 k0 v0 0 m0
+unsafeInsertWithKey f k v m = unsafeInsertOrAdjustWithKey id f k v m
+{-# INLINE unsafeInsertWithKey #-}
+
+-- | @unsafeInsertOrAdjustWithKey ins adj k x m@ inserts @ins x@ if the key is
+-- absent, and otherwise replaces the old value @y@ with @adj k x y@. See
+-- 'HM.unsafeInsert' for when this is safe.
+--
+-- Taking @ins@ and @x@ separately saves callers from allocating a thunk for
+-- @ins x@.
+unsafeInsertOrAdjustWithKey :: forall a k v s. Hashable k
+                            => (a -> v) -> (k -> a -> v -> v) -> k -> a
+                            -> HashMap k v -> ST s (HashMap k v)
+unsafeInsertOrAdjustWithKey ins adj k0 x0 m0 = go h0 k0 x0 0 m0
   where
     h0 = hash k0
-    go :: Hash -> k -> v -> Shift -> HashMap k v -> ST s (HashMap k v)
-    go !h !k x !_ Empty = return $! leaf h k x
+    go :: Hash -> k -> a -> Shift -> HashMap k v -> ST s (HashMap k v)
+    go !h !k x !_ Empty = return $! leaf h k (ins x)
     go h k x s t@(Leaf hy l@(L ky y))
         | hy == h = if ky == k
-                    then return $! leaf h k (f k x y)
+                    then return $! leaf h k (adj k x y)
                     else do
-                        let l' = x `seq` L k x
+                        let !x' = ins x
+                            l' = L k x'
                         return $! HM.collision h l l'
-        | otherwise = x `seq` HM.two s h k x hy t
+        | otherwise = let !x' = ins x in HM.two s h k x' hy t
     go h k x s t@(BitmapIndexed b ary)
         | b .&. m == 0 = do
-            ary' <- A.insertM ary i $! leaf h k x
+            ary' <- A.insertM ary i $! leaf h k (ins x)
             return $! HM.bitmapIndexedOrFull (b .|. m) ary'
         | otherwise = do
             st <- A.indexM ary i
@@ -278,10 +291,11 @@ unsafeInsertWithKey f k0 v0 m0 = go h0 k0 v0 0 m0
         return t
       where i = index h s
     go h k x s t@(Collision hy v)
-        | h == hy   = return $! Collision h (updateOrSnocWithKey f k x v)
-        | otherwise = x `seq` HM.two s h k x hy t
+        | h == hy   = return $! Collision h
+            (updateOrSnocWithKey (\k' _ -> adj k' x) k (ins x) v)
+        | otherwise = let !x' = ins x in HM.two s h k x' hy t
 -- INLINE, so that 'go' is specialised to the combining function.
-{-# INLINE unsafeInsertWithKey #-}
+{-# INLINE unsafeInsertOrAdjustWithKey #-}
 
 -- | \(O(\log n)\) Adjust the value tied to a given key in this map only
 -- if it is present. Otherwise, leave the map alone.
@@ -805,7 +819,8 @@ fromListUpsert :: Hashable k => (a -> Maybe v -> v) -> [(k, a)] -> HashMap k v
 -- See Note [fromList arity] in Data.HashMap.Internal
 fromListUpsert f = \ xs -> runST $ foldlST'
     (\ m (k, x) ->
-        unsafeInsertWith (\_ old -> f x (Just old)) k (f x Nothing) m)
+        unsafeInsertOrAdjustWithKey
+            (\x' -> f x' Nothing) (\_ x' old -> f x' (Just old)) k x m)
     HM.empty xs
 {-# INLINE fromListUpsert #-}
 
