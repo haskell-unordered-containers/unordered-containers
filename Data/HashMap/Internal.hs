@@ -2275,6 +2275,8 @@ intersectionArrayBy f !b1 !b2 !ary1 !ary2
     let go !i !b !bFinal
           | b == 0 = pure (i, bFinal)
           | otherwise = do
+            let m = b .&. negate b
+                b' = b .&. (b - 1)
             x1 <- A.indexM ary1 (sparseIndex b1 m)
             x2 <- A.indexM ary2 (sparseIndex b2 m)
             case f x1 x2 of
@@ -2282,13 +2284,12 @@ intersectionArrayBy f !b1 !b2 !ary1 !ary2
               x -> do
                 A.write mary i x
                 go (i + 1) b' bFinal
-          where
-            m = b .&. negate b
-            b' = b .&. (b - 1)
         -- With equal bitmaps, j is the index in both arrays.
         goSame !i !j !b !bFinal
           | b == 0 = pure (i, bFinal)
           | otherwise = do
+            let m = b .&. negate b
+                b' = b .&. (b - 1)
             x1 <- A.indexM ary1 j
             x2 <- A.indexM ary2 j
             case f x1 x2 of
@@ -2296,9 +2297,6 @@ intersectionArrayBy f !b1 !b2 !ary1 !ary2
               x -> do
                 A.write mary i x
                 goSame (i + 1) (j + 1) b' bFinal
-          where
-            m = b .&. negate b
-            b' = b .&. (b - 1)
     (len, bFinal) <-
       if b1 == b2
         then goSame 0 0 bIntersect bIntersect
