@@ -1065,7 +1065,7 @@ insertWith :: Hashable k => (v -> v -> v) -> k -> v -> HashMap k v
             -> HashMap k v
 -- We're not going to worry about allocating a function closure
 -- to pass to insertModifying. See comments at 'adjust'.
-insertWith f k new m = insertModifying new (\old -> (# f new old #)) k m
+insertWith f = \ k new m -> insertModifying new (\old -> (# f new old #)) k m
 {-# INLINE insertWith #-}
 
 -- | @insertModifying@ is a lot like insertWith; we use it to implement alterF.
@@ -1288,7 +1288,7 @@ adjust :: Hashable k => (v -> v) -> k -> HashMap k v -> HashMap k v
 --     adjust (const x) k m
 -- ==> adjust# (\v -> (# const x v #)) k m
 -- ==> adjust# (\_ -> (# x #)) k m
-adjust f k m = adjust# (\v -> (# f v #)) k m
+adjust f = \ k m -> adjust# (\v -> (# f v #)) k m
 {-# INLINE adjust #-}
 
 -- | Much like 'adjust', but not inherently leaky.
