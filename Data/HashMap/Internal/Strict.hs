@@ -284,34 +284,8 @@ unsafeInsertWithKey f k0 v0 m0 = go h0 k0 v0 0 m0
 -- | \(O(\log n)\) Adjust the value tied to a given key in this map only
 -- if it is present. Otherwise, leave the map alone.
 adjust :: Hashable k => (v -> v) -> k -> HashMap k v -> HashMap k v
-adjust f k0 m0 = go h0 k0 0 m0
-  where
-    h0 = hash k0
-    go !_ !_ !_ Empty = Empty
-    go h k _ t@(Leaf hy (L ky y))
-        | hy == h && ky == k = leaf h k (f y)
-        | otherwise          = t
-    go h k s t@(BitmapIndexed b ary)
-        | b .&. m == 0 = t
-        | otherwise =
-            case A.index# ary i of
-              (# st #) ->
-                let !st' = go h k (nextShift s) st
-                    ary' = A.update ary i st'
-                in BitmapIndexed b ary'
-      where m = mask h s
-            i = sparseIndex b m
-    go h k s (Full ary) =
-        case A.index# ary i of
-          (# st #) ->
-            let !st' = go h k (nextShift s) st
-                ary' = HM.updateFullArray ary i st'
-            in Full ary'
-      where i = index h s
-    go h k _ t@(Collision hy v)
-        | h == hy   = Collision h (updateWith f k v)
-        | otherwise = t
-{-# INLINABLE adjust #-}
+adjust f = \ k m -> HM.adjust# (\v -> case f v of !v' -> (# v' #)) k m
+{-# INLINE adjust #-}
 
 -- | \(O(\log n)\)  The expression @('update' f k map)@ updates the value @x@ at @k@
 -- (if it is in the map). If @(f x)@ is 'Nothing', the element is deleted.
@@ -765,17 +739,6 @@ fromListWithKey f = \ xs -> runST $ foldlST' (\ m (k, v) -> unsafeInsertWithKey 
 
 ------------------------------------------------------------------------
 -- Array operations
-
-updateWith :: Eq k => (v -> v) -> k -> Array (Leaf k v) -> Array (Leaf k v)
-updateWith f !k !ary = go 0 (A.length ary)
-  where
-    -- See Note [Collision loops and the key] in Data.HashMap.Internal
-    go !i !n
-        | i >= n    = ary
-        | otherwise = case A.index# ary i of
-            (# L kx y #) | k == kx   -> let !v' = f y in A.update ary i (L k v')
-                         | otherwise -> go (i+1) n
-{-# INLINABLE updateWith #-}
 
 -- | Append the given key and value to the array. If the key is
 -- already present, instead update the value of the key by applying

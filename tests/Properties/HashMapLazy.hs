@@ -39,7 +39,9 @@ import qualified Data.List       as List
 import qualified Test.QuickCheck as QC
 
 #if defined(STRICT)
-import           Data.HashMap.Strict (HashMap)
+import           Control.Exception     (evaluate)
+import           Data.HashMap.Internal (ptrEq)
+import           Data.HashMap.Strict   (HashMap)
 import qualified Data.HashMap.Strict as HM
 import qualified Data.Map.Strict     as M
 #else
@@ -208,6 +210,13 @@ tests =
           toOrdMap (HM.adjust f k x) === M.adjust f k (toOrdMap x)
       , testProperty "valid" $
         \(Fn f) k (x :: HMKI) -> isValid (HM.adjust f k x)
+#if defined(STRICT)
+      , testProperty "returns the original map if the value is unchanged" $
+        \k (m :: HMKI) -> QC.ioProperty $ do
+          x <- evaluate m
+          y <- evaluate (HM.adjust id k x)
+          pure (ptrEq x y)
+#endif
       ]
     , testGroup "update" 
       [ testProperty "model" $
