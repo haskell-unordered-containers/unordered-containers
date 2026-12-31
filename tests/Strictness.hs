@@ -6,6 +6,7 @@ import Control.Arrow                (second)
 import Control.Monad                (guard)
 import Data.Foldable                (Foldable (..))
 import Data.Functor.Const           (Const (..))
+import Data.Functor.Identity        (Identity (..))
 import Data.Hashable                (Hashable (..))
 import Data.HashMap.Strict          (HashMap)
 import Data.Maybe                   (fromMaybe, isJust)
@@ -62,6 +63,14 @@ pUpsertValueStrict f0 k0 m = conjoin
     | k <- k0 : take 1 (HM.keys m) ]
   where
     f = fromMaybe bottom . applyFun f0
+
+pAlterFValueStrict :: Fun (Maybe Int) (Maybe (Maybe Int)) -> Key -> HashMap Key Int
+                   -> Property
+pAlterFValueStrict f0 k0 m = conjoin
+    [ isBottom (runIdentity (HM.alterF (Identity . f) k m)) === isBottom (HM.alter f k m)
+    | k <- k0 : take 1 (HM.keys m) ]
+  where
+    f = fmap (fromMaybe bottom) . applyFun f0
 
 pFromListUpsertValueStrict :: Fun (A, Maybe Int) (Maybe Int) -> [(Key, A)]
                            -> Property
@@ -208,6 +217,7 @@ tests = testGroup "Strictness"
       , testProperty "insert is value-strict" pInsertValueStrict
       , testProperty "insertWith is value-strict" pInsertWithValueStrict
       , testProperty "upsert is value-strict" pUpsertValueStrict
+      , testProperty "alterF is value-strict" pAlterFValueStrict
       , testProperty "fromList is value-strict" pFromListValueStrict
       , testProperty "fromListWith is value-strict" pFromListWithValueResultStrict
       , testProperty "fromListUpsert is value-strict" pFromListUpsertValueStrict

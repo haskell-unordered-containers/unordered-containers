@@ -158,18 +158,15 @@ module Data.HashMap.Internal
 -- It's harmless for GHC, and putting it first avoids a warning.
 import Data.Traversable
 
-import Control.Applicative         (Const (..))
 import Control.DeepSeq             (NFData (..), NFData1 (..), NFData2 (..))
 import Control.Monad.ST            (ST, runST)
 import Data.Bifoldable             (Bifoldable (..))
 import Data.Bits                   (complement, countTrailingZeros, popCount,
                                     shiftL, unsafeShiftL, unsafeShiftR, (.&.),
                                     (.|.))
-import Data.Coerce                 (coerce)
 import Data.Data                   (Constr, Data (..), DataType)
 import Data.Functor.Classes        (Eq1 (..), Eq2 (..), Ord1 (..), Ord2 (..),
                                     Read1 (..), Show1 (..), Show2 (..))
-import Data.Functor.Identity       (Identity (..))
 import Data.Hashable               (Hashable)
 import Data.Hashable.Lifted        (Hashable1, Hashable2)
 import Data.HashMap.Internal.Array (Array, MArray)
@@ -685,7 +682,6 @@ lookup# k m = lookupCont (\_ -> (# (# #) | #)) (\_ v _i -> (# | v #)) (hash k) k
 {-# INLINABLE lookup# #-}
 
 -- | lookup' is a version of lookup that takes the hash separately.
--- It is used to implement alterF.
 lookup' :: Eq k => Hash -> k -> HashMap k v -> Maybe v
 -- GHC does not yet perform a worker-wrapper transformation on
 -- unboxed sums automatically. That seems likely to happen at some
@@ -1070,7 +1066,7 @@ insertWith :: Hashable k => (v -> v -> v) -> k -> v -> HashMap k v
 insertWith f = \ k new m -> insertModifying new (\old -> (# f new old #)) k m
 {-# INLINE insertWith #-}
 
--- | @insertModifying@ is a lot like insertWith; we use it to implement alterF.
+-- | @insertModifying@ is a lot like insertWith; we use it to implement upsert.
 -- It takes a value to insert when the key is absent and a function
 -- to apply to calculate a new value when the key is present. Thanks
 -- to the unboxed unary tuple, we avoid introducing any unnecessary
@@ -1404,140 +1400,26 @@ alter f k m =
 -- Note: 'alterF' is a flipped version of the 'at' combinator from
 -- <https://hackage.haskell.org/package/lens/docs/Control-Lens-At.html#v:at Control.Lens.At>.
 --
+-- If you don't need a functor, 'insert', 'delete', 'adjust' and 'upsert' are
+-- faster.
+--
 -- @since 0.2.10
 alterF :: (Functor f, Hashable k)
        => (Maybe v -> f (Maybe v)) -> k -> HashMap k v -> f (HashMap k v)
--- We only calculate the hash once, but unless this is rewritten
--- by rules we may test for key equality multiple times.
--- We force the value of the map for consistency with the rewritten
--- version; otherwise someone could tell the difference using a lazy
--- @f@ and a functor that is similar to Const but not actually Const.
+-- Branching on the lookup result first applies f to a known constructor.
 alterF f = \ !k !m ->
-  let
-    !h = hash k
-    mv = lookup' h k m
-  in (<$> f mv) $ \case
-    Nothing -> maybe m (const (delete' h k m)) mv
-    Just v' -> insert' h k v' m
-
--- We unconditionally rewrite alterF in RULES, but we expose an
--- unfolding just in case it's used in some way that prevents the
--- rule from firing.
-{-# INLINABLE [0] alterF #-}
-
--- | This is just a bottom value. See the comment on the "alterFWeird"
--- rule.
-test_bottom :: a
-test_bottom = error "Data.HashMap.alterF internal error: hit test_bottom"
-
--- | We use this as an error result in RULES to ensure we don't get
--- any useless CallStack nonsense.
-bogus# :: (# #) -> (# a #)
-bogus# _ = error "Data.HashMap.alterF internal error: hit bogus#"
-
-{-# RULES
--- We probe the behavior of @f@ by applying it to Nothing and to
--- Just test_bottom. Based on the results, and how they relate to
--- each other, we choose the best implementation.
-
-"alterFWeird" forall f. alterF f =
-   alterFWeird (f Nothing) (f (Just test_bottom)) f
-
--- This rule covers situations where alterF is used to simply insert or
--- delete in Identity (most likely via Control.Lens.At). We recognize here
--- (through the repeated @x@ on the LHS) that
---
--- @f Nothing = f (Just bottom)@,
---
--- which guarantees that @f@ doesn't care what its argument is, so
--- we don't have to either.
---
--- Why only Identity? A variant of this rule is actually valid regardless of
--- the functor, but for some functors (e.g., []), it can lead to the
--- same keys being compared multiple times, which is bad if they're
--- ugly things like strings. This is unfortunate, since the rule is likely
--- a good idea for almost all realistic uses, but I don't like nasty
--- edge cases.
-"alterFconstant" forall (f :: Maybe a -> Identity (Maybe a)) x.
-  alterFWeird x x f = \ !k !m ->
-    Identity (case runIdentity x of {Nothing -> delete k m; Just a -> insert k a m})
-
--- This rule handles the case where 'alterF' is used to do 'insertWith'-like
--- things. Whenever possible, GHC will get rid of the Maybe nonsense for us.
--- We delay this rule to stage 1 so alterFconstant has a chance to fire.
-"alterFinsertWith" [1] forall (f :: Maybe a -> Identity (Maybe a)) x y.
-  alterFWeird (coerce (Just x)) (coerce (Just y)) f =
-    coerce (insertModifying x (\mold -> case runIdentity (f (Just mold)) of
-                                            Nothing -> bogus# (# #)
-                                            Just new -> (# new #)))
-
--- Handle the case where someone uses 'alterF' instead of 'adjust'. This
--- rule is kind of picky; it will only work if the function doesn't
--- do anything between case matching on the Maybe and producing a result.
-"alterFadjust" forall (f :: Maybe a -> Identity (Maybe a)) _y.
-  alterFWeird (coerce Nothing) (coerce (Just _y)) f =
-    coerce (adjust# (\x -> case runIdentity (f (Just x)) of
-                               Just x' -> (# x' #)
-                               Nothing -> bogus# (# #)))
-
--- The simple specialization to Const; in this case we can look up
--- the key without caring what position it's in. This is only a tiny
--- optimization.
-"alterFlookup" forall _ign1 _ign2 (f :: Maybe a -> Const r (Maybe a)).
-  alterFWeird _ign1 _ign2 f = \ !k !m -> Const (getConst (f (lookup k m)))
- #-}
-
--- | This is a very unsafe version of alterF used for RULES. When calling
--- alterFWeird x y f, the following *must* hold:
---
--- x = f Nothing
--- y = f (Just _|_)
---
--- Failure to abide by these laws will make demons come out of your nose.
-alterFWeird
-       :: (Functor f, Hashable k)
-       => f (Maybe v)
-       -> f (Maybe v)
-       -> (Maybe v -> f (Maybe v)) -> k -> HashMap k v -> f (HashMap k v)
-alterFWeird _ _ f = alterFEager f
-{-# INLINE [0] alterFWeird #-}
-
--- | This is the default version of alterF that we use in most non-trivial
--- cases. It's called "eager" because it looks up the given key in the map
--- eagerly, whether or not the given function requires that information.
-alterFEager :: (Functor f, Hashable k)
-       => (Maybe v -> f (Maybe v)) -> k -> HashMap k v -> f (HashMap k v)
-alterFEager f !k m = (<$> f mv) $ \case
-
-    ------------------------------
-    -- Delete the key from the map.
-    Nothing -> case lookupRes of
-
-      -- Key did not exist in the map to begin with, no-op
-      Absent -> m
-
-      -- Key did exist
-      Present _ collPos -> deleteKeyExists collPos h k m
-
-    ------------------------------
-    -- Update value
-    Just v' -> case lookupRes of
-
-      -- Key did not exist before, insert v' under a new key
-      Absent -> insertNewKey h k v' m
-
-      -- Key existed before
-      Present v collPos ->
-        if v `ptrEq` v'
-        -- If the value is identical, no-op
-        then m
-        -- If the value changed, update the value.
-        else insertKeyExists collPos h k v' m
-
-  where !h = hash k
-        !lookupRes = lookupRecordCollision h k m
-        !mv = lookupResToMaybe lookupRes
-{-# INLINABLE alterFEager #-}
+  let !h = hash k
+  in case lookupRecordCollision h k m of
+    Absent -> (<$> f Nothing) $ \case
+      Nothing -> m
+      Just v' -> insertNewKey h k v' m
+    Present v collPos -> (<$> f (Just v)) $ \case
+      Nothing -> deleteKeyExists collPos h k m
+      Just v'
+        | v `ptrEq` v' -> m
+        | otherwise    -> insertKeyExists collPos h k v' m
+-- INLINE, so that the function and the functor are known.
+{-# INLINE alterF #-}
 
 -- | \(O(n \log m)\) Inclusion of maps. A map is included in another map if the keys
 -- are subsets and the corresponding values are equal:

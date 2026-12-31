@@ -11,6 +11,7 @@ import Control.DeepSeq (NFData)
 import Control.Monad (replicateM)
 import Data.Bifunctor (second)
 import Data.Bits (testBit)
+import Data.Functor.Identity (Identity (..))
 import Data.HashMap.Strict (HashMap)
 import qualified Data.HashMap.Strict as HM
 import qualified Data.HashSet
@@ -33,6 +34,7 @@ main =
           bInsertWith,
           bUpdate,
           bAlter,
+          bAlterF,
           bDelete,
           bUnion,
           bUnions,
@@ -368,6 +370,69 @@ bAlterPresentKey =
     setupInts size gen = do
       m <- genIntMap size gen
       return (m, toKs m)
+
+-- 1000 updates each, so we get more precise timings
+bAlterF :: Benchmark
+bAlterF =
+  bgroup
+    "alterF (1000x)"
+    [ bgroup
+        "presentKey"
+        [ bgroup "upsert" (bAlterFPresentKey bAlterFUpsert bAlterFUpsert),
+          bgroup "sameValue" (bAlterFPresentKey bAlterFSameValue bAlterFSameValue),
+          bgroup "delete" (bAlterFPresentKey bAlterFDelete bAlterFDelete)
+        ],
+      bgroup
+        "absentKey"
+        [ bgroup "upsert" (bAlterFAbsentKey bAlterFUpsert bAlterFUpsert),
+          bgroup "delete" (bAlterFAbsentKey bAlterFDelete bAlterFDelete)
+        ]
+    ]
+
+bAlterFUpsert, bAlterFSameValue, bAlterFDelete :: (Hashable k) => Int -> (HashMap k Int, [k]) -> Benchmark
+bAlterFUpsert s =
+  bench (show s)
+    . whnf (\(m, ks) -> foldl' (\() k -> runIdentity (HM.alterF (Identity . Just . maybe 1 (+ 1)) k m) `seq` ()) () ks)
+bAlterFSameValue s =
+  bench (show s)
+    . whnf (\(m, ks) -> foldl' (\() k -> runIdentity (HM.alterF (Identity . Just . maybe 1 id) k m) `seq` ()) () ks)
+bAlterFDelete s =
+  bench (show s)
+    . whnf (\(m, ks) -> foldl' (\() k -> runIdentity (HM.alterF (\_ -> Identity Nothing) k m) `seq` ()) () ks)
+
+bAlterFPresentKey,
+  bAlterFAbsentKey ::
+    (Int -> (HashMap Bytes Int, [Bytes]) -> Benchmark) ->
+    (Int -> (HashMap Int Int, [Int]) -> Benchmark) ->
+    [Benchmark]
+bAlterFPresentKey bBytes bInt =
+  [ bgroup'WithSizes sizes "Bytes" setupBytes bBytes,
+    bgroup'WithSizes sizes "Int" setupInts bInt
+  ]
+  where
+    sizes = filter (/= 0) defaultSizes
+    toKs = take 1000 . Data.List.cycle . HM.keys
+    setupBytes size gen = do
+      m <- genBytesMap size gen
+      return (m, toKs m)
+    setupInts size gen = do
+      m <- genIntMap size gen
+      return (m, toKs m)
+bAlterFAbsentKey bBytes bInt =
+  [ bgroup' "Bytes" setupBytes bBytes,
+    bgroup' "Int" setupInts bInt
+  ]
+  where
+    setupBytes size gen = do
+      m <- genBytesMap size gen
+      ks <- genNBytes 2000 bytesLength gen
+      let ks' = take 1000 $ Data.List.cycle $ filter (not . flip HM.member m) ks
+      return (m, ks')
+    setupInts size gen = do
+      m <- genIntMap size gen
+      ks <- genInts 2000 gen
+      let ks' = take 1000 $ Data.List.cycle $ filter (not . flip HM.member m) ks
+      return (m, ks')
 
 -- 1000 deletions each, so we get more precise timings
 bDelete :: Benchmark

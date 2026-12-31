@@ -19,10 +19,12 @@
 module MODULE_NAME (tests) where
 
 import Control.Applicative         (Const (..))
+import Control.Exception           (evaluate)
 import Data.Bifoldable
 import Data.Function               (on)
 import Data.Functor.Identity       (Identity (..))
 import Data.Hashable               (Hashable (hashWithSalt))
+import Data.HashMap.Internal       (ptrEq)
 import Data.HashMap.Internal.Debug (Validity (..), valid)
 import Data.Maybe                  (isJust)
 import Data.Ord                    (comparing)
@@ -39,9 +41,7 @@ import qualified Data.List       as List
 import qualified Test.QuickCheck as QC
 
 #if defined(STRICT)
-import           Control.Exception     (evaluate)
-import           Data.HashMap.Internal (ptrEq)
-import           Data.HashMap.Strict   (HashMap)
+import           Data.HashMap.Strict (HashMap)
 import qualified Data.HashMap.Strict as HM
 import qualified Data.Map.Strict     as M
 #else
@@ -242,9 +242,9 @@ tests =
       ]
     , testGroup "alterF"
       [ testGroup "model"
-        [ -- We choose the list functor here because we don't fuss with
-          -- it in alterF rules and because it has a sufficiently interesting
-          -- structure to have a good chance of breaking if something is wrong.
+        [ -- We choose the list functor here because it has a sufficiently
+          -- interesting structure to have a good chance of breaking if
+          -- something is wrong.
           testProperty "[]" $
           \(Fn f :: Fun (Maybe A) [Maybe A]) k (x :: HMK A) ->
             map toOrdMap (HM.alterF f k x) === M.alterF f k (toOrdMap x)
@@ -273,6 +273,13 @@ tests =
         \(Fn f :: Fun (Maybe A) [Maybe A]) k (x :: HMK A) ->
           let ys = HM.alterF f k x
           in  map valid ys === (Valid <$ ys)
+      , testProperty "returns the original map if nothing changes" $
+        \(k0 :: Key) (m :: HMK A) -> QC.ioProperty $ do
+          x <- evaluate m
+          let same f k = ptrEq x <$> evaluate (runIdentity (HM.alterF f k x))
+          unchanged <- mapM (same Identity) (k0 : HM.keys x)
+          sameValue <- mapM (\(k, v) -> same (\_ -> Identity (Just v)) k) (HM.toList x)
+          pure (and unchanged && and sameValue)
       ]
     , testGroup "isSubmapOf"
       [ testProperty "model" $

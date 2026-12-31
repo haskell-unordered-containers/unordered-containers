@@ -239,17 +239,12 @@ issue382 = do
 ------------------------------------------------------------------------
 -- Issue #383
 
--- Custom Functor to prevent interference from alterF rules
-newtype MyIdentity a = MyIdentity a
-instance Functor MyIdentity where
-  fmap f (MyIdentity x) = MyIdentity (f x)
-
 issue383 :: Assertion
 issue383 = do
   i :: Int <- randomIO
-  let f Nothing = MyIdentity (Just (fromIntegral @Int @Natural (abs i)))
-      f Just{}  = MyIdentity (error "Impossible")
-  let (MyIdentity m) = HMS.alterF f () mempty
+  let f Nothing = Identity (Just (fromIntegral @Int @Natural (abs i)))
+      f Just{}  = Identity (error "Impossible")
+  let Identity m = HMS.alterF f () mempty
   mThunkInfo <- noThunksInValues mempty (Foldable.toList m)
   assert $ isNothing mThunkInfo
 
@@ -304,7 +299,6 @@ issue599 = testGroup "issue599"
       mThunkInfo <- noThunksInValues mempty (Foldable.toList m)
       assert $ isNothing mThunkInfo
 
--- The shape of the function makes the "alterFinsertWith" rule fire.
 issue599AlterF :: Int -> Key -> HMS.HashMap Key Int -> HMS.HashMap Key Int
 issue599AlterF v k m =
   runIdentity $ HMS.alterF (Identity . Just . maybe (opaqueSucc v) opaqueSucc) k m
@@ -518,7 +512,6 @@ lAlter v = HML.alter (const (Just v))
 {-# NOINLINE sAlter #-}
 {-# NOINLINE lAlter #-}
 
--- In 'Maybe', none of the alterF rewrite rules apply.
 sAlterF, lAlterF
   :: Hashable k => Int -> k -> HMS.HashMap k Int -> Maybe (HMS.HashMap k Int)
 sAlterF v = HMS.alterF (const (Just (Just v)))

@@ -128,11 +128,8 @@ module Data.HashMap.Internal.Strict
     , fromListUpsert
     ) where
 
-import Control.Applicative   (Const (..))
 import Control.Monad.ST      (ST, runST)
 import Data.Bits             ((.&.), (.|.))
-import Data.Coerce           (coerce)
-import Data.Functor.Identity (Identity (..))
 import Data.Hashable         (Hashable)
 -- See Note [Imports from Data.HashMap.Internal]
 import Data.HashMap.Internal       (Hash, HashMap (..), Leaf (..),
@@ -360,118 +357,26 @@ alter f k m =
 -- Note: 'alterF' is a flipped version of the 'at' combinator from
 -- <https://hackage.haskell.org/package/lens/docs/Control-Lens-At.html#v:at Control.Lens.At>.
 --
+-- If you don't need a functor, 'insert', 'delete', 'adjust' and 'upsert' are
+-- faster.
+--
 -- @since 0.2.10
 alterF :: (Functor f, Hashable k)
        => (Maybe v -> f (Maybe v)) -> k -> HashMap k v -> f (HashMap k v)
--- Special care is taken to only calculate the hash once. When we rewrite
--- with RULES, we also ensure that we only compare the key for equality
--- once. We force the value of the map for consistency with the rewritten
--- version; otherwise someone could tell the difference using a lazy
--- @f@ and a functor that is similar to Const but not actually Const.
+-- Branching on the lookup result first applies f to a known constructor.
 alterF f = \ !k !m ->
   let !h = hash k
-      mv = HM.lookup' h k m
-  in (<$> f mv) $ \case
-    Nothing -> maybe m (const (HM.delete' h k m)) mv
-    Just !v' -> HM.insert' h k v' m
-
--- We rewrite this function unconditionally in RULES, but we expose
--- an unfolding just in case it's used in a context where the rules
--- don't fire.
-{-# INLINABLE [0] alterF #-}
-
--- See notes in Data.HashMap.Internal
-test_bottom :: a
-test_bottom = error "Data.HashMap.alterF internal error: hit test_bottom"
-
-impossibleAlterF :: a
-impossibleAlterF = error "Data.HashMap.alterF internal error: impossible result"
-
-{-# RULES
-
--- See detailed notes on alterF rules in Data.HashMap.Internal.
-
-"alterFWeird" forall f. alterF f =
-    alterFWeird (f Nothing) (f (Just test_bottom)) f
-
-"alterFconstant" forall (f :: Maybe a -> Identity (Maybe a)) x.
-  alterFWeird x x f = \ !k !m ->
-    Identity (case runIdentity x of {Nothing -> HM.delete k m; Just a -> insert k a m})
-
-"alterFinsertWith" [1] forall (f :: Maybe a -> Identity (Maybe a)) x y.
-  alterFWeird (coerce (Just x)) (coerce (Just y)) f =
-    \ !k !m -> Identity $
-      insertWith
-        (\_ old -> case runIdentity (f (Just old)) of
-                        Nothing -> impossibleAlterF
-                        Just new -> new)
-        k x m
-
--- This rule is written a bit differently than the one for lazy
--- maps because the adjust here is strict. We could write it the
--- same general way anyway, but this seems simpler.
-"alterFadjust" forall (f :: Maybe a -> Identity (Maybe a)) x.
-  alterFWeird (coerce Nothing) (coerce (Just x)) f =
-    coerce (adjust (\a -> case runIdentity (f (Just a)) of
-                               Just a' -> a'
-                               Nothing -> impossibleAlterF))
-
-"alterFlookup" forall _ign1 _ign2 (f :: Maybe a -> Const r (Maybe a)) .
-  alterFWeird _ign1 _ign2 f = \ !k !m -> Const (getConst (f (HM.lookup k m)))
- #-}
-
--- This is a very unsafe version of alterF used for RULES. When calling
--- alterFWeird x y f, the following *must* hold:
---
--- x = f Nothing
--- y = f (Just _|_)
---
--- Failure to abide by these laws will make demons come out of your nose.
-alterFWeird
-       :: (Functor f, Hashable k)
-       => f (Maybe v)
-       -> f (Maybe v)
-       -> (Maybe v -> f (Maybe v)) -> k -> HashMap k v -> f (HashMap k v)
-alterFWeird _ _ f = alterFEager f
-{-# INLINE [0] alterFWeird #-}
-
--- | This is the default version of alterF that we use in most non-trivial
--- cases. It's called "eager" because it looks up the given key in the map
--- eagerly, whether or not the given function requires that information.
-alterFEager :: (Functor f, Hashable k)
-       => (Maybe v -> f (Maybe v)) -> k -> HashMap k v -> f (HashMap k v)
-alterFEager f !k !m = (<$> f mv) $ \fres ->
-  case fres of
-
-    ------------------------------
-    -- Delete the key from the map.
-    Nothing -> case lookupRes of
-
-      -- Key did not exist in the map to begin with, no-op
-      Absent -> m
-
-      -- Key did exist, no collision
-      Present _ collPos -> HM.deleteKeyExists collPos h k m
-
-    ------------------------------
-    -- Update value
-    Just !v' -> case lookupRes of
-
-      -- Key did not exist before, insert v' under a new key
-      Absent -> HM.insertNewKey h k v' m
-
-      -- Key existed before, no hash collision
-      Present v collPos ->
-        if v `ptrEq` v'
-        -- If the value is identical, no-op
-        then m
-        -- If the value changed, update the value.
-        else HM.insertKeyExists collPos h k v' m
-
-  where !h = hash k
-        !lookupRes = HM.lookupRecordCollision h k m
-        !mv = HM.lookupResToMaybe lookupRes
-{-# INLINABLE alterFEager #-}
+  in case HM.lookupRecordCollision h k m of
+    Absent -> (<$> f Nothing) $ \case
+      Nothing -> m
+      Just !v' -> HM.insertNewKey h k v' m
+    Present v collPos -> (<$> f (Just v)) $ \case
+      Nothing -> HM.deleteKeyExists collPos h k m
+      Just !v'
+        | v `ptrEq` v' -> m
+        | otherwise    -> HM.insertKeyExists collPos h k v' m
+-- INLINE, so that the function and the functor are known.
+{-# INLINE alterF #-}
 
 ------------------------------------------------------------------------
 -- * Combine
