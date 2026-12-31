@@ -10,7 +10,8 @@ import Data.Hashable                (Hashable (..))
 import Data.HashMap.Strict          (HashMap)
 import Data.Maybe                   (fromMaybe, isJust)
 import Test.ChasingBottoms.IsBottom
-import Test.QuickCheck              (Arbitrary (..), Property, (.&&.), (===))
+import Test.QuickCheck              (Arbitrary (..), Property, conjoin, (.&&.),
+                                     (===))
 import Test.QuickCheck.Function
 import Test.QuickCheck.Poly         (A)
 import Test.Tasty                   (TestTree, testGroup)
@@ -53,6 +54,22 @@ pInsertWithValueStrict :: (Int -> Int -> Int) -> Key -> Int -> HashMap Key Int
 pInsertWithValueStrict f k v m
     | HM.member k m = isBottom $ HM.insertWith (const2 bottom) k v m
     | otherwise     = isBottom $ HM.insertWith f k bottom m
+
+pUpsertValueStrict :: Fun (Maybe Int) (Maybe Int) -> Key -> HashMap Key Int
+                   -> Property
+pUpsertValueStrict f0 k0 m = conjoin
+    [ isBottom (HM.upsert f k m) === isBottom (HM.alter (Just . f) k m)
+    | k <- k0 : take 1 (HM.keys m) ]
+  where
+    f = fromMaybe bottom . applyFun f0
+
+pFromListUpsertValueStrict :: Fun (A, Maybe Int) (Maybe Int) -> [(Key, A)]
+                           -> Property
+pFromListUpsertValueStrict f0 kvs =
+    isBottom (HM.fromListUpsert f kvs) ===
+    isBottom (foldl' (\m (k, x) -> HM.upsert (f x) k m) HM.empty kvs)
+  where
+    f x = fromMaybe bottom . applyFun2 f0 x
 
 pFromListValueStrict :: Key -> Bool
 pFromListValueStrict k = isBottom $ HM.fromList [(k, undefined)]
@@ -151,20 +168,26 @@ keyStrictnessTests = testGroup "Key arguments are forced"
       , forcesKey "insertWith" $ \k -> HML.insertWith const k ()
       , forcesKey "adjust" $ HML.adjust id
       , forcesKey "update" $ HML.update Just
+      , forcesKey "upsert" $ HML.upsert (const ())
       , forcesKey "alter" $ HML.alter id
       , forcesKey "alterF, Const" $ HML.alterF (\_ -> Const ())
       , forcesKey "alterF, Maybe" $ HML.alterF (\_ -> Nothing)
       , forcesKey "fromList" $ \k m -> HML.fromList (HML.toList m ++ [(k, ())])
+      , forcesKey "fromListUpsert" $ \k m ->
+          HML.fromListUpsert (\_ _ -> ()) (HML.toList m ++ [(k, ())])
       ]
     , testGroup "HashMap.Strict"
       [ forcesKey "insert" $ \k -> HM.insert k ()
       , forcesKey "insertWith" $ \k -> HM.insertWith const k ()
       , forcesKey "adjust" $ HM.adjust id
       , forcesKey "update" $ HM.update Just
+      , forcesKey "upsert" $ HM.upsert (const ())
       , forcesKey "alter" $ HM.alter id
       , forcesKey "alterF, Const" $ HM.alterF (\_ -> Const ())
       , forcesKey "alterF, Maybe" $ HM.alterF (\_ -> Nothing)
       , forcesKey "fromList" $ \k m -> HM.fromList (HM.toList m ++ [(k, ())])
+      , forcesKey "fromListUpsert" $ \k m ->
+          HM.fromListUpsert (\_ _ -> ()) (HM.toList m ++ [(k, ())])
       ]
     , testGroup "HashSet"
       [ forcesKey "lookupElement" $ \k -> HS.lookupElement k . HS.fromMap
@@ -184,8 +207,10 @@ tests = testGroup "Strictness"
       , testProperty "adjust is value-strict" pAdjustValueStrict
       , testProperty "insert is value-strict" pInsertValueStrict
       , testProperty "insertWith is value-strict" pInsertWithValueStrict
+      , testProperty "upsert is value-strict" pUpsertValueStrict
       , testProperty "fromList is value-strict" pFromListValueStrict
       , testProperty "fromListWith is value-strict" pFromListWithValueResultStrict
+      , testProperty "fromListUpsert is value-strict" pFromListUpsertValueStrict
       ]
     , keyStrictnessTests
     ]

@@ -54,6 +54,7 @@ module Data.HashMap.Internal
     , delete
     , adjust
     , update
+    , upsert
     , alter
     , alterF
     , isSubmapOf
@@ -111,6 +112,7 @@ module Data.HashMap.Internal
     , fromList
     , fromListWith
     , fromListWithKey
+    , fromListUpsert
 
       -- ** Internals used by the strict version
     , Hash
@@ -1146,23 +1148,35 @@ unsafeInsertWith f k0 v0 m0 = unsafeInsertWithKey (\_ a b -> (# f a b #)) k0 v0 
 {-# INLINE unsafeInsertWith #-}
 
 -- | Like 'unsafeInsertWith', but the combining function also takes the key.
-unsafeInsertWithKey :: forall k v s. Hashable k
-                 => (k -> v -> v -> (# v #)) -> k -> v -> HashMap k v
-                 -> ST s (HashMap k v)
-unsafeInsertWithKey f k0 v0 m0 = go h0 k0 v0 0 m0
+unsafeInsertWithKey :: Hashable k
+                    => (k -> v -> v -> (# v #)) -> k -> v -> HashMap k v
+                    -> ST s (HashMap k v)
+unsafeInsertWithKey f k v m = unsafeInsertOrAdjustWithKey id f k v m
+{-# INLINE unsafeInsertWithKey #-}
+
+-- | @unsafeInsertOrAdjustWithKey ins adj k x m@ inserts @ins x@ if the key is
+-- absent, and otherwise replaces the old value @y@ with @adj k x y@. See
+-- 'unsafeInsert' for when this is safe.
+--
+-- Taking @ins@ and @x@ separately saves callers from allocating a thunk for
+-- @ins x@.
+unsafeInsertOrAdjustWithKey :: forall a k v s. Hashable k
+                            => (a -> v) -> (k -> a -> v -> (# v #)) -> k -> a
+                            -> HashMap k v -> ST s (HashMap k v)
+unsafeInsertOrAdjustWithKey ins adj k0 x0 m0 = go h0 k0 x0 0 m0
   where
     h0 = hash k0
-    go :: Hash -> k -> v -> Shift -> HashMap k v -> ST s (HashMap k v)
-    go !h !k x !_ Empty = return $! Leaf h (L k x)
+    go :: Hash -> k -> a -> Shift -> HashMap k v -> ST s (HashMap k v)
+    go !h !k x !_ Empty = return $! Leaf h (L k (ins x))
     go h k x s t@(Leaf hy l@(L ky y))
         | hy == h = if ky == k
-                    then case f k x y of
+                    then case adj k x y of
                         (# v #) -> return $! Leaf h (L k v)
-                    else return $! collision h l (L k x)
-        | otherwise = two s h k x hy t
+                    else return $! collision h l (L k (ins x))
+        | otherwise = two s h k (ins x) hy t
     go h k x s t@(BitmapIndexed b ary)
         | b .&. m == 0 = do
-            ary' <- A.insertM ary i $! Leaf h (L k x)
+            ary' <- A.insertM ary i $! Leaf h (L k (ins x))
             return $! bitmapIndexedOrFull (b .|. m) ary'
         | otherwise = do
             st <- A.indexM ary i
@@ -1178,10 +1192,11 @@ unsafeInsertWithKey f k0 v0 m0 = go h0 k0 v0 0 m0
         return t
       where i = index h s
     go h k x s t@(Collision hy v)
-        | h == hy   = return $! Collision h (updateOrSnocWithKey f k x v)
-        | otherwise = two s h k x hy t
+        | h == hy   = return $! Collision h
+            (updateOrSnocWithKey (\k' _ -> adj k' x) k (ins x) v)
+        | otherwise = two s h k (ins x) hy t
 -- INLINE, so that 'go' is specialised to the combining function.
-{-# INLINE unsafeInsertWithKey #-}
+{-# INLINE unsafeInsertOrAdjustWithKey #-}
 
 -- | \(O(\log n)\) Remove the mapping for the specified key from this map
 -- if present.
@@ -1338,6 +1353,24 @@ update :: Hashable k => (a -> Maybe a) -> k -> HashMap k a -> HashMap k a
 update f = alter (>>= f)
 {-# INLINABLE update #-}
 
+-- | \(O(\log n)\) Update the value at a key, or insert a value if the key is
+-- not in the map.
+--
+-- @
+-- 'lookup' k ('upsert' f k m) = 'Just' (f ('lookup' k m))
+-- @
+--
+-- >>> let m = fromList [('a',1),('b',5)]
+-- >>> upsert (maybe 1 (+ 1)) 'a' m
+-- fromList [('a',2),('b',5)]
+-- >>> upsert (maybe 1 (+ 1)) 'c' m
+-- fromList [('a',1),('b',5),('c',1)]
+--
+-- @since FIXME
+upsert :: Hashable k => (Maybe v -> v) -> k -> HashMap k v -> HashMap k v
+upsert f = \ k m ->
+    insertModifying (f Nothing) (\old -> (# f (Just old) #)) k m
+{-# INLINE upsert #-}
 
 -- | \(O(\log n)\)  The expression @('alter' f k map)@ alters the value @x@ at @k@, or
 -- absence thereof.
@@ -2785,6 +2818,33 @@ fromListWithKey :: Hashable k => (k -> v -> v -> v) -> [(k, v)] -> HashMap k v
 -- See Note [fromList arity]
 fromListWithKey f = \ xs -> runST $ foldlST' (\ m (k, v) -> unsafeInsertWithKey (\k' a b -> (# f k' a b #)) k v m) empty xs
 {-# INLINE fromListWithKey #-}
+
+-- | \(O(n \log n)\) Construct a map from a list of key\/value pairs, performing
+-- an 'upsert' for each pair, from left to right:
+--
+-- @
+-- 'fromListUpsert' f = foldl' (\\m (k, x) -> 'upsert' (f x) k m) 'empty'
+-- @
+--
+-- Unlike with 'fromListWith', the values in the list and in the map can have
+-- different types.
+--
+-- === Examples
+--
+-- Group all values by their keys:
+--
+-- >>> fromListUpsert (\x -> maybe [x] (x :)) [('a',1),('b',2),('a',3)]
+-- fromList [('a',[3,1]),('b',[2])]
+--
+-- @since FIXME
+fromListUpsert :: Hashable k => (a -> Maybe v -> v) -> [(k, a)] -> HashMap k v
+-- See Note [fromList arity]
+fromListUpsert f = \ xs -> runST $ foldlST'
+    (\ m (k, x) ->
+        unsafeInsertOrAdjustWithKey
+            (\x' -> f x' Nothing) (\_ x' old -> (# f x' (Just old) #)) k x m)
+    empty xs
+{-# INLINE fromListUpsert #-}
 
 ------------------------------------------------------------------------
 -- Array operations
