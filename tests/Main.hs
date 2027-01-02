@@ -5,6 +5,7 @@ import Test.Tasty      (defaultMain, testGroup)
 
 import qualified Properties
 import qualified Regressions
+import qualified Sharing
 import qualified Strictness
 
 main :: IO ()
@@ -13,5 +14,6 @@ main = do
   defaultMain $ testGroup "All"
     [ Properties.tests
     , Regressions.tests
+    , Sharing.tests
     , Strictness.tests
     ]

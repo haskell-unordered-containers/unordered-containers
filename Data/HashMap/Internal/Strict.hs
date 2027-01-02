@@ -195,8 +195,9 @@ insert k !v = HM.insert k v
 -- >   where f new old = new + old
 insertWith :: Hashable k => (v -> v -> v) -> k -> v -> HashMap k v
            -> HashMap k v
-insertWith f0 k0 v0 m0 = go f0 h0 k0 v0 0 m0
+insertWith f0 k0 v0 m0 = go f0 h0 (Exts.lazy k0) v0 0 m0
   where
+    -- See Note [Hiding boxes from SpecConstr] in Data.HashMap.Internal
     h0 = hash k0
     go _ !h !k x !_ Empty = leaf h k x
     go f h k x s t@(Leaf hy l@(L ky y))
@@ -213,7 +214,7 @@ insertWith f0 k0 v0 m0 = go f0 h0 k0 v0 0 m0
         | otherwise =
             case A.index# ary i of
               (# !st #) ->
-                let !st' = go f h k x (nextShift s) st
+                let !st' = go f h (Exts.lazy k) x (nextShift s) st
                     ary' = A.update ary i st'
                 in if ptrEq st st'
                    then t
@@ -223,7 +224,7 @@ insertWith f0 k0 v0 m0 = go f0 h0 k0 v0 0 m0
     go f h k x s t@(Full ary) =
         case A.index# ary i of
           (# !st #) ->
-            let !st' = go f h k x (nextShift s) st
+            let !st' = go f h (Exts.lazy k) x (nextShift s) st
                 ary' = HM.updateFullArray ary i st'
             in if ptrEq st st'
                then t
@@ -235,7 +236,7 @@ insertWith f0 k0 v0 m0 = go f0 h0 k0 v0 0 m0
             in if A.unsafeSameArray v v'
                then t
                else Collision h v'
-        | otherwise = go f h k x s $ BitmapIndexed (mask hy s) (A.singleton t)
+        | otherwise = go f h (Exts.lazy k) x s $ BitmapIndexed (mask hy s) (A.singleton t)
 {-# INLINABLE insertWith #-}
 
 -- | In-place update version of 'insertWith'. See 'HM.unsafeInsert' for when
@@ -260,8 +261,9 @@ unsafeInsertWithKey f k v m = unsafeInsertOrAdjustWithKey id f k v m
 unsafeInsertOrAdjustWithKey :: forall a k v s. Hashable k
                             => (a -> v) -> (k -> a -> v -> v) -> k -> a
                             -> HashMap k v -> ST s (HashMap k v)
-unsafeInsertOrAdjustWithKey ins adj k0 x0 m0 = go h0 k0 x0 0 m0
+unsafeInsertOrAdjustWithKey ins adj k0 x0 m0 = go h0 (Exts.lazy k0) x0 0 m0
   where
+    -- See Note [Hiding boxes from SpecConstr] in Data.HashMap.Internal
     h0 = hash k0
     go :: Hash -> k -> a -> Shift -> HashMap k v -> ST s (HashMap k v)
     go !h !k x !_ Empty = return $! leaf h k (ins x)
@@ -279,14 +281,14 @@ unsafeInsertOrAdjustWithKey ins adj k0 x0 m0 = go h0 k0 x0 0 m0
             return $! HM.bitmapIndexedOrFull (b .|. m) ary'
         | otherwise = do
             st <- A.indexM ary i
-            st' <- go h k x (nextShift s) st
+            st' <- go h (Exts.lazy k) x (nextShift s) st
             A.unsafeUpdateM ary i st'
             return t
       where m = mask h s
             i = sparseIndex b m
     go h k x s t@(Full ary) = do
         st <- A.indexM ary i
-        st' <- go h k x (nextShift s) st
+        st' <- go h (Exts.lazy k) x (nextShift s) st
         A.unsafeUpdateM ary i st'
         return t
       where i = index h s
@@ -494,6 +496,7 @@ unionWithKey :: Eq k => (k -> v -> v -> v) -> HashMap k v -> HashMap k v
           -> HashMap k v
 unionWithKey f = go 0
   where
+    -- See Note [Hiding boxes from SpecConstr] in Data.HashMap.Internal
     -- empty vs. anything
     go !_ t1 Empty = t1
     go _ Empty t2 = t2
@@ -533,7 +536,7 @@ unionWithKey f = go 0
                                b'   = b1 .|. m2
                            in HM.bitmapIndexedOrFull b' ary'
         | otherwise      = let ary' = A.updateWith' ary1 i $ \st1 ->
-                                   go (nextShift s) st1 t2
+                                   go (nextShift s) st1 (Exts.lazy t2)
                            in BitmapIndexed b1 ary'
         where
           h2 = leafHashCode t2
@@ -544,7 +547,7 @@ unionWithKey f = go 0
                                b'   = b2 .|. m1
                            in HM.bitmapIndexedOrFull b' ary'
         | otherwise      = let ary' = A.updateWith' ary2 i $ \st2 ->
-                                   go (nextShift s) t1 st2
+                                   go (nextShift s) (Exts.lazy t1) st2
                            in BitmapIndexed b2 ary'
       where
         h1 = leafHashCode t1
@@ -553,12 +556,12 @@ unionWithKey f = go 0
     go s (Full ary1) t2 =
         let h2   = leafHashCode t2
             i    = index h2 s
-            ary' = HM.updateFullArrayWith' ary1 i $ \st1 -> go (nextShift s) st1 t2
+            ary' = HM.updateFullArrayWith' ary1 i $ \st1 -> go (nextShift s) st1 (Exts.lazy t2)
         in Full ary'
     go s t1 (Full ary2) =
         let h1   = leafHashCode t1
             i    = index h1 s
-            ary' = HM.updateFullArrayWith' ary2 i $ \st2 -> go (nextShift s) t1 st2
+            ary' = HM.updateFullArrayWith' ary2 i $ \st2 -> go (nextShift s) (Exts.lazy t1) st2
         in Full ary'
 
     leafHashCode (Leaf h _) = h

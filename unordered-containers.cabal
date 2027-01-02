@@ -89,6 +89,7 @@ test-suite unordered-containers-tests
     Properties.HashMapStrict
     Properties.HashSet
     Properties.List
+    Sharing
     Strictness
     Util.Key
 
@@ -107,7 +108,9 @@ test-suite unordered-containers-tests
     unordered-containers
 
   default-language: Haskell2010
-  ghc-options: -Wall -threaded -rtsopts -with-rtsopts=-N
+  -- -qg: The parallel GC can duplicate constructors, which breaks tests that
+  -- check pointer equality.
+  ghc-options: -Wall -threaded -rtsopts "-with-rtsopts=-N -qg"
   cpp-options: -DASSERTS
 
 benchmark package-comparisons

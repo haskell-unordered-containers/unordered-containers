@@ -869,8 +869,9 @@ insert k v m = insert' (hash k) k v m
 {-# INLINABLE insert #-}
 
 insert' :: Eq k => Hash -> k -> v -> HashMap k v -> HashMap k v
-insert' h0 k0 v0 m0 = go h0 k0 v0 0 m0
+insert' h0 k0 v0 m0 = go h0 (Exts.lazy k0) v0 0 m0
   where
+    -- See Note [Hiding boxes from SpecConstr]
     go !h !k x !_ Empty = Leaf h (L k x)
     go h k x s t@(Leaf hy l@(L ky y))
         | hy == h = if ky == k
@@ -886,7 +887,7 @@ insert' h0 k0 v0 m0 = go h0 k0 v0 0 m0
         | otherwise =
             case A.index# ary i of
               (# !st #) ->
-                let !st' = go h k x (nextShift s) st
+                let !st' = go h (Exts.lazy k) x (nextShift s) st
                 in if st' `ptrEq` st
                    then t
                    else BitmapIndexed b (A.update ary i st')
@@ -895,15 +896,52 @@ insert' h0 k0 v0 m0 = go h0 k0 v0 0 m0
     go h k x s t@(Full ary) =
         case A.index# ary i of
           (# !st #) ->
-            let !st' = go h k x (nextShift s) st
+            let !st' = go h (Exts.lazy k) x (nextShift s) st
             in if st' `ptrEq` st
                then t
                else Full (updateFullArray ary i st')
       where i = index h s
     go h k x s t@(Collision hy v)
         | h == hy   = Collision h (updateOrSnocWith (\a _ -> (# a #)) k x v)
-        | otherwise = go h k x s $ BitmapIndexed (mask hy s) (A.singleton t)
+        | otherwise = go h (Exts.lazy k) x s $ BitmapIndexed (mask hy s) (A.singleton t)
 {-# INLINABLE insert' #-}
+
+{-
+Note [Hiding boxes from SpecConstr]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Several loops both inspect an argument and store or return it:
+
+    insert' h0 k0 v0 m0 = go h0 (lazy k0) v0 0 m0
+      where
+        go !h !k x !_ Empty = Leaf h (L k x)
+        go h k x s t@(Leaf hy l@(L ky y))
+            | hy == h = if ky == k ...
+        go h k x s t@(BitmapIndexed b ary) = ... go h (lazy k) x (nextShift s) st ...
+
+Without lazy, SpecConstr (-O2) sees that k is a constructor application at
+the calls to go, say I# i. It then creates a copy of go that takes i instead
+of k, and that allocates a new I# i for the Leaf. This costs memory, as the
+map no longer shares the key with the caller, and saves next to nothing. If
+the argument is a HashMap node, the copy also defeats the ptrEq checks that
+let us return the original map.
+
+'GHC.Exts.lazy' hides the constructor from SpecConstr. It has to be applied
+at every call, including the recursive ones: If a type has a single
+constructor, GHC turns the bang on k into a match on that constructor, so go
+knows it, too.
+
+Note that
+  * NoSpecConstr annotations don't help, since they apply to a type, and the
+    key type is the user's.
+  * For the INLINABLE functions, the specialisation happens in the user's
+    module, so this doesn't depend on the flags we compile with.
+  * insertNewKey and insertKeyExists are NOINLINE, and therefore never know
+    the constructor of the key.
+
+See https://gitlab.haskell.org/ghc/ghc/-/issues/27628 for the GHC side.
+tests/Sharing.hs checks the results.
+-}
 
 -- | Insert optimized for the case when we know the key is not in the map.
 --
@@ -988,8 +1026,9 @@ setAtPosition i k x ary = A.update ary i (L k x)
 -- @unsafeInsert*@ calls in the same 'ST' computation, each result being
 -- passed to the next call and not used otherwise.
 unsafeInsert :: forall k v s. Hashable k => k -> v -> HashMap k v -> ST s (HashMap k v)
-unsafeInsert k0 v0 m0 = go h0 k0 v0 0 m0
+unsafeInsert k0 v0 m0 = go h0 (Exts.lazy k0) v0 0 m0
   where
+    -- See Note [Hiding boxes from SpecConstr]
     h0 = hash k0
     go :: Hash -> k -> v -> Shift -> HashMap k v -> ST s (HashMap k v)
     go !h !k x !_ Empty = return $! Leaf h (L k x)
@@ -1006,14 +1045,14 @@ unsafeInsert k0 v0 m0 = go h0 k0 v0 0 m0
             return $! bitmapIndexedOrFull (b .|. m) ary'
         | otherwise = do
             st <- A.indexM ary i
-            st' <- go h k x (nextShift s) st
+            st' <- go h (Exts.lazy k) x (nextShift s) st
             A.unsafeUpdateM ary i st'
             return t
       where m = mask h s
             i = sparseIndex b m
     go h k x s t@(Full ary) = do
         st <- A.indexM ary i
-        st' <- go h k x (nextShift s) st
+        st' <- go h (Exts.lazy k) x (nextShift s) st
         A.unsafeUpdateM ary i st'
         return t
       where i = index h s
@@ -1077,8 +1116,9 @@ insertWith f = \ k new m -> insertModifying new (\old -> (# f new old #)) k m
 -- thunks in the tree.
 insertModifying :: Hashable k => v -> (v -> (# v #)) -> k -> HashMap k v
             -> HashMap k v
-insertModifying x0 f0 k0 m0 = go x0 f0 h0 k0 0 m0
+insertModifying x0 f0 k0 m0 = go x0 f0 h0 (Exts.lazy k0) 0 m0
   where
+    -- See Note [Hiding boxes from SpecConstr]
     !h0 = hash k0
     go x _ !h !k !_ Empty = Leaf h (L k x)
     go x f h k s t@(Leaf hy l@(L ky y))
@@ -1095,7 +1135,7 @@ insertModifying x0 f0 k0 m0 = go x0 f0 h0 k0 0 m0
         | otherwise =
             case A.index# ary i of
               (# !st #) ->
-                let !st' = go x f h k (nextShift s) st
+                let !st' = go x f h (Exts.lazy k) (nextShift s) st
                     ary' = A.update ary i st'
                 in if ptrEq st st'
                    then t
@@ -1105,7 +1145,7 @@ insertModifying x0 f0 k0 m0 = go x0 f0 h0 k0 0 m0
     go x f h k s t@(Full ary) =
         case A.index# ary i of
           (# !st #) ->
-            let !st' = go x f h k (nextShift s) st
+            let !st' = go x f h (Exts.lazy k) (nextShift s) st
                 ary' = updateFullArray ary i st'
             in if ptrEq st st'
                then t
@@ -1117,7 +1157,7 @@ insertModifying x0 f0 k0 m0 = go x0 f0 h0 k0 0 m0
             in if A.unsafeSameArray v v'
                then t
                else Collision h v'
-        | otherwise = go x f h k s $ BitmapIndexed (mask hy s) (A.singleton t)
+        | otherwise = go x f h (Exts.lazy k) s $ BitmapIndexed (mask hy s) (A.singleton t)
 {-# INLINABLE insertModifying #-}
 
 -- | Like insertModifying for arrays; used to implement insertModifying
@@ -1163,8 +1203,9 @@ unsafeInsertWithKey f k v m = unsafeInsertOrAdjustWithKey id f k v m
 unsafeInsertOrAdjustWithKey :: forall a k v s. Hashable k
                             => (a -> v) -> (k -> a -> v -> (# v #)) -> k -> a
                             -> HashMap k v -> ST s (HashMap k v)
-unsafeInsertOrAdjustWithKey ins adj k0 x0 m0 = go h0 k0 x0 0 m0
+unsafeInsertOrAdjustWithKey ins adj k0 x0 m0 = go h0 (Exts.lazy k0) x0 0 m0
   where
+    -- See Note [Hiding boxes from SpecConstr]
     h0 = hash k0
     go :: Hash -> k -> a -> Shift -> HashMap k v -> ST s (HashMap k v)
     go !h !k x !_ Empty = return $! Leaf h (L k (ins x))
@@ -1180,14 +1221,14 @@ unsafeInsertOrAdjustWithKey ins adj k0 x0 m0 = go h0 k0 x0 0 m0
             return $! bitmapIndexedOrFull (b .|. m) ary'
         | otherwise = do
             st <- A.indexM ary i
-            st' <- go h k x (nextShift s) st
+            st' <- go h (Exts.lazy k) x (nextShift s) st
             A.unsafeUpdateM ary i st'
             return t
       where m = mask h s
             i = sparseIndex b m
     go h k x s t@(Full ary) = do
         st <- A.indexM ary i
-        st' <- go h k x (nextShift s) st
+        st' <- go h (Exts.lazy k) x (nextShift s) st
         A.unsafeUpdateM ary i st'
         return t
       where i = index h s
@@ -1308,8 +1349,9 @@ adjust f = \ k m -> adjust# (\v -> (# f v #)) k m
 
 -- | Much like 'adjust', but not inherently leaky.
 adjust# :: Hashable k => (v -> (# v #)) -> k -> HashMap k v -> HashMap k v
-adjust# f0 k0 m0 = go f0 h0 k0 0 m0
+adjust# f0 k0 m0 = go f0 h0 (Exts.lazy k0) 0 m0
   where
+    -- See Note [Hiding boxes from SpecConstr]
     h0 = hash k0
     go _ !_ !_ !_ Empty = Empty
     go f h k _ t@(Leaf hy (L ky y))
@@ -1322,7 +1364,7 @@ adjust# f0 k0 m0 = go f0 h0 k0 0 m0
         | otherwise =
           case A.index# ary i of
             (# !st #) ->
-              let !st' = go f h k (nextShift s) st
+              let !st' = go f h (Exts.lazy k) (nextShift s) st
                   ary' = A.update ary i st'
               in if ptrEq st st'
                 then t
@@ -1332,7 +1374,7 @@ adjust# f0 k0 m0 = go f0 h0 k0 0 m0
     go f h k s t@(Full ary) =
         case A.index# ary i of
           (# !st #) ->
-            let !st' = go f h k (nextShift s) st
+            let !st' = go f h (Exts.lazy k) (nextShift s) st
                 ary' = updateFullArray ary i st'
             in if ptrEq st st'
               then t
@@ -1679,6 +1721,7 @@ unionWithKey :: Eq k => (k -> v -> v -> v) -> HashMap k v -> HashMap k v
           -> HashMap k v
 unionWithKey f = go 0
   where
+    -- See Note [Hiding boxes from SpecConstr]
     -- empty vs. anything
     go !_ t1 Empty = t1
     go _ Empty t2 = t2
@@ -1718,7 +1761,7 @@ unionWithKey f = go 0
                                b'   = b1 .|. m2
                            in bitmapIndexedOrFull b' ary'
         | otherwise      = let ary' = A.updateWith' ary1 i $ \st1 ->
-                                   go (nextShift s) st1 t2
+                                   go (nextShift s) st1 (Exts.lazy t2)
                            in BitmapIndexed b1 ary'
         where
           h2 = leafHashCode t2
@@ -1729,7 +1772,7 @@ unionWithKey f = go 0
                                b'   = b2 .|. m1
                            in bitmapIndexedOrFull b' ary'
         | otherwise      = let ary' = A.updateWith' ary2 i $ \st2 ->
-                                   go (nextShift s) t1 st2
+                                   go (nextShift s) (Exts.lazy t1) st2
                            in BitmapIndexed b2 ary'
       where
         h1 = leafHashCode t1
@@ -1738,12 +1781,12 @@ unionWithKey f = go 0
     go s (Full ary1) t2 =
         let h2   = leafHashCode t2
             i    = index h2 s
-            ary' = updateFullArrayWith' ary1 i $ \st1 -> go (nextShift s) st1 t2
+            ary' = updateFullArrayWith' ary1 i $ \st1 -> go (nextShift s) st1 (Exts.lazy t2)
         in Full ary'
     go s t1 (Full ary2) =
         let h1   = leafHashCode t1
             i    = index h1 s
-            ary' = updateFullArrayWith' ary2 i $ \st2 -> go (nextShift s) t1 st2
+            ary' = updateFullArrayWith' ary2 i $ \st2 -> go (nextShift s) (Exts.lazy t1) st2
         in Full ary'
 
     leafHashCode (Leaf h _) = h
@@ -1891,6 +1934,7 @@ mapKeys f = fromList . foldrWithKey (\k x xs -> (f k, x) : xs) []
 difference :: Hashable k => HashMap k v -> HashMap k w -> HashMap k v
 difference = go_difference 0
   where
+    -- See Note [Hiding boxes from SpecConstr]
     go_difference !_s Empty _ = Empty
     go_difference s t1@(Leaf h1 (L k1 _)) t2
       = lookupCont (\_ -> t1) (\_ _ _ -> Empty) h1 k1 s t2
@@ -1910,11 +1954,11 @@ difference = go_difference 0
         | b2 .&. m == 0 = t1
         | otherwise =
           case A.index# ary2 (sparseIndex b2 m) of
-            (# st2 #) -> go_difference (nextShift s) t1 st2
+            (# st2 #) -> go_difference (nextShift s) (Exts.lazy t1) st2
       where m = mask h1 s
     go_difference s t1@(Collision h1 _) (Full ary2)
       = case A.index# ary2 (index h1 s) of
-          (# st2 #) -> go_difference (nextShift s) t1 st2
+          (# st2 #) -> go_difference (nextShift s) (Exts.lazy t1) st2
 
     go_difference s t1@(BitmapIndexed b1 ary1) t2@(Collision h2 _)
         | b1 .&. m == 0 = t1
@@ -2032,6 +2076,7 @@ differenceWith f = differenceWithKey (const f)
 differenceWithKey :: Eq k => (k -> v -> w -> Maybe v) -> HashMap k v -> HashMap k w -> HashMap k v
 differenceWithKey f = go_differenceWithKey 0
   where
+    -- See Note [Hiding boxes from SpecConstr]
     go_differenceWithKey !_s Empty _tB = Empty
     go_differenceWithKey _s a Empty = a
     go_differenceWithKey s a@(Leaf hA (L kA vA)) b
@@ -2102,11 +2147,11 @@ differenceWithKey f = go_differenceWithKey 0
         | bB .&. m == 0 = a
         | otherwise =
           case A.index# aryB (sparseIndex bB m) of
-            (# stB #) -> go_differenceWithKey (nextShift s) a stB
+            (# stB #) -> go_differenceWithKey (nextShift s) (Exts.lazy a) stB
       where m = mask hA s
     go_differenceWithKey s a@(Collision hA _) (Full aryB)
       = case A.index# aryB (index hA s) of
-          (# stB #) -> go_differenceWithKey (nextShift s) a stB
+          (# stB #) -> go_differenceWithKey (nextShift s) (Exts.lazy a) stB
     go_differenceWithKey s a@(BitmapIndexed bA aryA) (BitmapIndexed bB aryB)
       = differenceWithKey_Arrays s bA aryA a bB aryB
     go_differenceWithKey s a@(Full aryA) (BitmapIndexed bB aryB)
